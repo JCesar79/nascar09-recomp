@@ -30,6 +30,7 @@ std::atomic<u64> g_smart_waits{0};
 std::atomic<u64> g_adaptive_yields{0};
 std::atomic<u64> g_mutex_locks{0};
 std::atomic<u64> g_jobs_executed{0};
+std::atomic<u64> g_gpu_fence_sleeps{0};
 
 alignas(64) std::atomic<u32> g_job_epoch{0};
 
@@ -110,7 +111,7 @@ inline void SleepHighResNs(i64 ns) noexcept {
 void LogThreadingStats() {
   REXLOG_INFO(
       "[THR] Stats: spin_pauses={} smart_frame_wait={} native_threading={} native_job_sync={} "
-      "smart_waits={} adaptive_yields={} mutex_locks={} jobs_executed={}",
+      "smart_waits={} adaptive_yields={} mutex_locks={} jobs_executed={} gpu_fence_sleeps={}",
       g_spin_pauses.load(std::memory_order_relaxed) ? 1 : 0,
       g_smart_frame_wait.load(std::memory_order_relaxed) ? 1 : 0,
       g_native_threading.load(std::memory_order_relaxed) ? 1 : 0,
@@ -118,7 +119,8 @@ void LogThreadingStats() {
       g_smart_waits.load(std::memory_order_relaxed),
       g_adaptive_yields.load(std::memory_order_relaxed),
       g_mutex_locks.load(std::memory_order_relaxed),
-      g_jobs_executed.load(std::memory_order_relaxed));
+      g_jobs_executed.load(std::memory_order_relaxed),
+      g_gpu_fence_sleeps.load(std::memory_order_relaxed));
 }
 
 }  // namespace n09
@@ -352,4 +354,62 @@ REX_HOOK_RAW(sub_82659E98) {  // JobWorker::Run
     WaitOnAddress(&n09::g_job_epoch, &seen, sizeof(u32), 20);
   }
   ctx.r3.u64 = 0;
+}
+
+// ============================================================================
+// 7. Adaptive D3D GPU-Fence Wait (sub_827C5D30)
+// Eliminates RenderLoop busy-spinning during GPU fence waits (68% of RenderLoop
+// in 43-car Michigan profile) while preserving the exact 5000 ms hang check.
+// ============================================================================
+
+REX_HOOK_RAW(sub_827C5D30) {
+  if (!n09::g_spin_pauses.load(std::memory_order_relaxed)) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_827C5D30(ctx, base);
+  }
+  if (ctx.stop_requested && ctx.stop_requested->load(std::memory_order_acquire)) {
+    ctx.r3.s64 = 0;
+    return;
+  }
+  const u32 wait_state = ctx.r3.u32;
+  if (!wait_state) {
+    REX_MUSTTAIL return __imp__sub_827C5D30(ctx, base);
+  }
+  const u32 dev = REX_LOAD_U32(wait_state + 0u);
+  if (!dev) {
+    REX_MUSTTAIL return __imp__sub_827C5D30(ctx, base);
+  }
+  if ((REX_LOAD_U8(dev + 10941u) & 0x2u) != 0u) {
+    ctx.r3.s64 = 0;
+    return;
+  }
+
+  const u32 fence_ptr = REX_LOAD_U32(dev + 10896u);
+  const u32 cur_fence = fence_ptr ? REX_LOAD_U32(fence_ptr) : 0u;
+  const u32 last_fence = REX_LOAD_U32(wait_state + 8u);
+  const u32 r13_256 = REX_LOAD_U32(ctx.r13.u32 + 256u);
+  const u32 now_ms = r13_256 ? REX_LOAD_U32(r13_256 + 88u) : GetTickCount();
+
+  thread_local u32 t_fence_streak = 0;
+  if (cur_fence != last_fence) {
+    REX_STORE_U32(wait_state + 12u, now_ms);
+    REX_STORE_U32(wait_state + 8u, cur_fence);
+    t_fence_streak = 0;
+  } else {
+    ++t_fence_streak;
+    if (t_fence_streak <= 4u) {
+      _mm_pause();
+    } else if (t_fence_streak <= 10u) {
+      SwitchToThread();
+    } else {
+      n09::SleepHighResNs(250'000);
+      n09::g_gpu_fence_sleeps.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+  const u32 last_ms = REX_LOAD_U32(wait_state + 12u);
+  if ((now_ms - last_ms) < 5000u) {
+    ctx.r3.s64 = 1;
+    return;
+  }
+  REX_MUSTTAIL return __imp__sub_827C5D30(ctx, base);
 }

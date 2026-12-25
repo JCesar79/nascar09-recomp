@@ -14,6 +14,8 @@ import bisect
 import collections
 import ctypes
 import ctypes.wintypes as wt
+import pathlib
+import re
 import struct
 import sys
 import time
@@ -172,6 +174,8 @@ def setup_prototypes():
     psapi.GetModuleInformation.restype = wt.BOOL
     psapi.GetModuleBaseNameW.argtypes = [wt.HANDLE, ctypes.c_uint64, wt.LPWSTR, wt.DWORD]
     psapi.GetModuleBaseNameW.restype = wt.DWORD
+    psapi.GetModuleFileNameExW.argtypes = [wt.HANDLE, ctypes.c_uint64, wt.LPWSTR, wt.DWORD]
+    psapi.GetModuleFileNameExW.restype = wt.DWORD
 
     dbghelp.SymSetOptions.argtypes = [wt.DWORD]
     dbghelp.SymInitialize.argtypes = [wt.HANDLE, ctypes.c_char_p, wt.BOOL]
@@ -240,6 +244,38 @@ def get_thread_info(tid: int):
     return (ft_ms(u), ft_ms(k), name)
 
 
+def load_map_symbols(map_path: pathlib.Path) -> tuple[list[int], list[str]]:
+    """Parse an MSVC / lld-link .map file into sorted (rva, symbol_name) lists."""
+    if not map_path.is_file():
+        return [], []
+    preferred_base = 0
+    syms: list[tuple[int, str]] = []
+    base_re = re.compile(r"Preferred load address is ([0-9a-fA-F]+)")
+    sym_re = re.compile(r"^\s*[0-9a-fA-F]{4}:[0-9a-fA-F]{8}\s+(\S+)\s+([0-9a-fA-F]{8,16})\s")
+    with map_path.open("r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            if not preferred_base:
+                bm = base_re.search(line)
+                if bm:
+                    preferred_base = int(bm.group(1), 16)
+                    continue
+            sm = sym_re.match(line)
+            if sm and preferred_base:
+                name, addr_s = sm.group(1), sm.group(2)
+                addr = int(addr_s, 16)
+                if addr >= preferred_base:
+                    syms.append((addr - preferred_base, name))
+    syms.sort()
+    dedup_rvas: list[int] = []
+    dedup_names: list[str] = []
+    for rva, name in syms:
+        if dedup_rvas and dedup_rvas[-1] == rva:
+            continue
+        dedup_rvas.append(rva)
+        dedup_names.append(name)
+    return dedup_rvas, dedup_names
+
+
 def main():
     parser = argparse.ArgumentParser(description="Live Release sampling profiler for nascar09.exe")
     parser.add_argument("--process", default="nascar09.exe")
@@ -247,6 +283,7 @@ def main():
     parser.add_argument("--interval-ms", type=float, default=5.0)
     parser.add_argument("--top", type=int, default=30)
     parser.add_argument("--max-depth", type=int, default=8)
+    parser.add_argument("--map", default="", help="Optional path to nascar09.map")
     args = parser.parse_args()
 
     setup_prototypes()
@@ -266,6 +303,7 @@ def main():
     mod_list = []
     exe_base = 0
     exe_size = 0
+    exe_path = ""
     for i in range(cb.value // 8):
         mi = MODULEINFO()
         psapi.GetModuleInformation(hproc, mods_arr[i], ctypes.byref(mi), ctypes.sizeof(mi))
@@ -275,10 +313,16 @@ def main():
         if buf.value.lower() == args.process.lower():
             exe_base = mi.lpBaseOfDll
             exe_size = mi.SizeOfImage
+            pbuf = ctypes.create_unicode_buffer(520)
+            if psapi.GetModuleFileNameExW(hproc, mods_arr[i], pbuf, 520):
+                exe_path = pbuf.value
 
     if not exe_base:
         print("ERROR: failed to locate main module base.", file=sys.stderr)
         return 1
+
+    map_path = pathlib.Path(args.map) if args.map else (pathlib.Path(exe_path).with_suffix(".map") if exe_path else pathlib.Path())
+    map_rvas, map_names = load_map_symbols(map_path) if str(map_path) else ([], [])
 
     # Read guest function dispatch table
     tbl = (ctypes.c_ubyte * FUNC_TABLE_SIZE)()
@@ -292,7 +336,7 @@ def main():
                 entries.append((ptr - exe_base, CODE_BASE + (off // 2)))
         entries.sort()
     rvas = [e[0] for e in entries]
-    print(f"Attached to {args.process} PID={pid} base=0x{exe_base:X} mapped_funcs={len(entries)}")
+    print(f"Attached to {args.process} PID={pid} base=0x{exe_base:X} mapped_funcs={len(entries)} map_syms={len(map_rvas)}")
 
     dbghelp.SymSetOptions(0x00000012)
     dbghelp.SymInitialize(hproc, None, True)
@@ -302,13 +346,20 @@ def main():
         cached = sym_cache.get(addr)
         if cached is not None:
             return cached
-        if exe_base <= addr < exe_base + exe_size and rvas:
+        if exe_base <= addr < exe_base + exe_size and (rvas or map_rvas):
             rva = addr - exe_base
-            idx = bisect.bisect_right(rvas, rva) - 1
-            if idx >= 0:
-                res = f"sub_{entries[idx][1]:08X}"
-            else:
-                res = f"{args.process}+0x{rva:X}"
+            # Prefer exact linker .map symbol when closer than kPPCFuncMappings entry
+            best_dist = 0xFFFFFFFF
+            res = f"{args.process}+0x{rva:X}"
+            if rvas:
+                idx = bisect.bisect_right(rvas, rva) - 1
+                if idx >= 0:
+                    best_dist = rva - rvas[idx]
+                    res = f"sub_{entries[idx][1]:08X}"
+            if map_rvas:
+                midx = bisect.bisect_right(map_rvas, rva) - 1
+                if midx >= 0 and (rva - map_rvas[midx]) < best_dist:
+                    res = map_names[midx]
         else:
             res = f"0x{addr:016X}"
             for lo, hi, name in mod_list:

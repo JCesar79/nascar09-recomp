@@ -73,6 +73,15 @@ REX_HOOK_RAW(sub_828D71B8) {  // XMemCpy(dst, src, n)
   }
 }
 
+REX_HOOK_RAW(sub_82442D30) {  // rw::core::MemCopy(dst, src, n)
+  if (!UseNativeCrtMath()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_82442D30(ctx, base);
+  }
+  if (ctx.r3.u32 && ctx.r4.u32 && ctx.r5.u32) {
+    std::memcpy(REX_RAW_ADDR(ctx.r3.u32), REX_RAW_ADDR(ctx.r4.u32), ctx.r5.u32);
+  }
+}
+
 REX_HOOK_RAW(sub_828D79A0) {  // memmove(dst, src, n)
   if (!UseNativeCrtMath()) [[unlikely]] {
     REX_MUSTTAIL return __imp__sub_828D79A0(ctx, base);

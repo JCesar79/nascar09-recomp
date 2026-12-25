@@ -41,6 +41,7 @@ target_link_libraries(nascar09 PRIVATE nascar09_common)
 
 if (WIN32)
   target_link_libraries(nascar09 PRIVATE Synchronization)
+  target_link_options(nascar09 PRIVATE -Wl,/MAP)
 endif ()
 
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
