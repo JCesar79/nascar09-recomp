@@ -1,0 +1,35 @@
+# Game assets and dumps (NEVER commit copyrighted game files)
+assets/
+*.xex
+*.ast
+*.iso
+*.xcp
+
+# ReXGlue generated output and build artifacts
+generated/
+out/
+build/
+CMakeUserPresets.json
+
+# Logs, captures, and crash dumps
+logs/
+*.log
+*.ppm
+*.png
+*.dmp
+*.pdb
+
+# Compiled binaries and IDE files
+*.exe
+*.dll
+*.lib
+*.obj
+*.o
+*.so
+*.dylib
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
