@@ -1,9 +1,13 @@
 // nascar09 - ReXGlue Recompiled Project
 
+#include <filesystem>
 #include <vector>
 
 #include <rex/app/title_app.h>
+#include <rex/filesystem/file_system.h>
+#include <rex/filesystem/mount.h>
 #include <rex/logging/log_category.h>
+#include <rex/path_settings.h>
 
 #include "generated/default/nascar09_init.h"
 #include "n09_settings.h"
@@ -16,6 +20,33 @@ class Nascar09App : public rex::app::TitleApp {
 
  protected:
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
+    const std::filesystem::path cache_dir = REX_PATHS().user_root.Get() / "cache_partition";
+    std::error_code ec;
+    std::filesystem::create_directories(cache_dir, ec);
+    if (ec) {
+      REXLOG_WARN("[N09] Failed to create cache partition dir '{}': {}", cache_dir.string(),
+                  ec.message());
+    }
+
+    auto& fs = title.GetFileSystem();
+    if (!fs.FindLink("cache:").has_value()) {
+      rex::filesystem::MountEntry cache_mount{};
+      cache_mount.path = "\\Device\\Cache";
+      cache_mount.type = rex::filesystem::ProviderType::kHostDirectory;
+      cache_mount.source = cache_dir;
+      cache_mount.flags = rex::filesystem::MountFlags::kWritable;
+      if (auto mr = fs.Mount(cache_mount); !mr) {
+        REXLOG_WARN("[N09] Failed to mount \\Device\\Cache at '{}': {}", cache_dir.string(),
+                    mr.error().GetDescription());
+      }
+      if (auto lr = fs.Link("cache:", "\\Device\\Cache"); !lr) {
+        REXLOG_WARN("[N09] Failed to link cache: -> \\Device\\Cache: {}",
+                    lr.error().GetDescription());
+      } else {
+        REXLOG_INFO("[N09] Mounted writable cache: -> '{}'", cache_dir.string());
+      }
+    }
+
     REXLOG_INFO(
         "[N09] Phase 2 native hooks: crt_math={} inflate={} vp6={} rwac_dsp={}",
         n09::g_native_crt_math.load(std::memory_order_relaxed),
