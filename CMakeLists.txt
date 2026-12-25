@@ -16,7 +16,22 @@ endif ()
 rexglue_project(nascar09 OUTPUT_DIR generated/default)
 
 # Host sources. src/main.cpp stays on the executable.
-set(NASCAR09_HOST_SOURCES src/nascar09_hooks.cpp)
+set(NASCAR09_HOST_SOURCES
+  src/nascar09_hooks.cpp
+  src/io/native_inflate.cpp
+  src/io/native_inflate_hooks.cpp
+  src/video/native_vp6.cpp
+  src/video/native_vp6_hooks.cpp
+  src/audio/rwac_codecs_native.cpp
+)
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  set_source_files_properties(
+    src/video/native_vp6.cpp
+    src/audio/rwac_codecs_native.cpp
+    PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma"
+  )
+endif ()
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
 add_library(nascar09_common OBJECT ${NASCAR09_HOST_SOURCES})
