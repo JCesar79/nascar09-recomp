@@ -23,15 +23,8 @@ set(NASCAR09_HOST_SOURCES
   src/video/native_vp6.cpp
   src/video/native_vp6_hooks.cpp
   src/audio/rwac_codecs_native.cpp
+  src/threading/threading_hooks.cpp
 )
-
-if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-  set_source_files_properties(
-    src/video/native_vp6.cpp
-    src/audio/rwac_codecs_native.cpp
-    PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma"
-  )
-endif ()
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
 add_library(nascar09_common OBJECT ${NASCAR09_HOST_SOURCES})
@@ -45,3 +38,14 @@ endif ()
 
 rexglue_setup_target(nascar09)
 target_link_libraries(nascar09 PRIVATE nascar09_common)
+
+if (WIN32)
+  target_link_libraries(nascar09 PRIVATE Synchronization)
+endif ()
+
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(nascar09_common PRIVATE -march=x86-64-v3 -fno-math-errno)
+  if (TARGET nascar09_recompiled)
+    target_compile_options(nascar09_recompiled PRIVATE -march=x86-64-v3 -fno-math-errno)
+  endif ()
+endif ()

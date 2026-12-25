@@ -53,6 +53,13 @@ class Nascar09App : public rex::app::TitleApp {
         n09::g_native_inflate.load(std::memory_order_relaxed),
         n09::g_native_vp6.load(std::memory_order_relaxed),
         n09::g_native_rwac_dsp.load(std::memory_order_relaxed));
+    REXLOG_INFO(
+        "[N09] Stage 3B threading: spin_pauses={} smart_frame_wait={} native_threading={} "
+        "native_job_sync={}",
+        n09::g_spin_pauses.load(std::memory_order_relaxed),
+        n09::g_smart_frame_wait.load(std::memory_order_relaxed),
+        n09::g_native_threading.load(std::memory_order_relaxed),
+        n09::g_native_job_sync.load(std::memory_order_relaxed));
     return TitleApp::OnTitleLaunch(title);
   }
 
@@ -60,6 +67,7 @@ class Nascar09App : public rex::app::TitleApp {
     n09::LogIoStats();
     n09::LogVideoStats();
     n09::LogAudioDspStats();
+    n09::LogThreadingStats();
     TitleApp::OnTitleUnload(title);
   }
 

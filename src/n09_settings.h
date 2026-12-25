@@ -1,4 +1,4 @@
-// nascar09 - Phase 2 runtime settings and shared native-lift controls.
+// nascar09 - Phase 2 & 3 runtime settings and shared native-lift controls.
 
 #pragma once
 
@@ -15,11 +15,16 @@ inline std::atomic<bool> g_native_crt_math{true};
 inline std::atomic<bool> g_native_inflate{true};
 inline std::atomic<bool> g_native_vp6{true};
 inline std::atomic<bool> g_native_rwac_dsp{true};
+inline std::atomic<bool> g_spin_pauses{true};
+inline std::atomic<bool> g_smart_frame_wait{true};
+inline std::atomic<bool> g_native_threading{true};
+inline std::atomic<bool> g_native_job_sync{true};
 
 // Shutdown/unload diagnostics implemented by each subsystem hook TU.
 void LogIoStats();
 void LogVideoStats();
 void LogAudioDspStats();
+void LogThreadingStats();
 
 class N09Settings : public rex::SettingOwner {
  public:
@@ -30,6 +35,14 @@ class N09Settings : public rex::SettingOwner {
   REX_SETTING(bool, native_vp6, true, "Use native EA VP6 video decoder");
   REX_SETTING(bool, native_rwac_dsp, true,
               "Use native AVX2/FMA RWAudioCore DSP and codec kernels");
+  REX_SETTING(bool, spin_pauses, true, "Emit _mm_pause in PPC db16cyc spin loops");
+  REX_SETTING(bool, smart_frame_wait, true,
+              "Use high-res waitable timer in FixedTimestepThread::IsReadyToStep");
+  REX_SETTING(bool, native_threading, true,
+              "Use native EA::Thread mutex, yield, QPC clock, and OnLoad priority",
+              rex::kLockedInGame);
+  REX_SETTING(bool, native_job_sync, true,
+              "Use Win32 WaitOnAddress for Job Manager worker threads", rex::kLockedInGame);
 
   void BindAtomics(std::vector<rex::ScopeGuard>& guards) {
     guards.push_back(native_crt_math.Bind([](const bool& v) {
@@ -43,6 +56,18 @@ class N09Settings : public rex::SettingOwner {
     }));
     guards.push_back(native_rwac_dsp.Bind([](const bool& v) {
       g_native_rwac_dsp.store(v, std::memory_order_relaxed);
+    }));
+    guards.push_back(spin_pauses.Bind([](const bool& v) {
+      g_spin_pauses.store(v, std::memory_order_relaxed);
+    }));
+    guards.push_back(smart_frame_wait.Bind([](const bool& v) {
+      g_smart_frame_wait.store(v, std::memory_order_relaxed);
+    }));
+    guards.push_back(native_threading.Bind([](const bool& v) {
+      g_native_threading.store(v, std::memory_order_relaxed);
+    }));
+    guards.push_back(native_job_sync.Bind([](const bool& v) {
+      g_native_job_sync.store(v, std::memory_order_relaxed);
     }));
   }
 };

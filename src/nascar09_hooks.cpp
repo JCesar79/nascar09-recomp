@@ -5,13 +5,40 @@
 
 #include <cmath>
 #include <cstring>
+#include <cwchar>
 #include <mutex>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 namespace {
 std::recursive_mutex g_res_table_mutex;
 
 inline bool UseNativeCrtMath() noexcept {
   return n09::g_native_crt_math.load(std::memory_order_relaxed);
+}
+
+inline void MaybeDemoteOnLoadThread() noexcept {
+  if (!n09::g_native_threading.load(std::memory_order_relaxed)) {
+    return;
+  }
+  thread_local bool checked = false;
+  if (checked) [[likely]] {
+    return;
+  }
+  checked = true;
+  PWSTR desc = nullptr;
+  if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &desc)) && desc != nullptr) {
+    if (std::wcsncmp(desc, L"OnLoad", 6) == 0) {
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+    LocalFree(desc);
+  }
 }
 }  // namespace
 
@@ -242,6 +269,7 @@ REX_HOOK_RAW(sub_828D9200) {
 // ============================================================================
 
 REX_HOOK_RAW(sub_82568FA8) {
+  MaybeDemoteOnLoadThread();
   std::lock_guard<std::recursive_mutex> lock(g_res_table_mutex);
   __imp__sub_82568FA8(ctx, base);
 }
