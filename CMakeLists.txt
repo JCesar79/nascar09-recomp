@@ -15,6 +15,9 @@ else ()
 endif ()
 rexglue_project(nascar09 OUTPUT_DIR generated/default)
 
+set(PLUME_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+add_subdirectory(thirdparty/plume EXCLUDE_FROM_ALL)
+
 # Host sources. src/main.cpp stays on the executable.
 set(NASCAR09_HOST_SOURCES
   src/nascar09_hooks.cpp
@@ -25,6 +28,8 @@ set(NASCAR09_HOST_SOURCES
   src/audio/rwac_codecs_native.cpp
   src/threading/threading_hooks.cpp
   src/gpu/graphics_hooks.cpp
+  src/gpu/native/native_driver.cpp
+  src/gpu/native/d3d9_hooks.cpp
 )
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
@@ -38,11 +43,12 @@ else ()
 endif ()
 
 rexglue_setup_target(nascar09)
-target_link_libraries(nascar09 PRIVATE nascar09_common)
+target_link_libraries(nascar09_common PRIVATE plume)
+target_link_libraries(nascar09 PRIVATE nascar09_common plume)
 
 if (WIN32)
   target_compile_definitions(nascar09_common PRIVATE _CRT_SECURE_NO_WARNINGS)
-  target_link_libraries(nascar09 PRIVATE Synchronization)
+  target_link_libraries(nascar09 PRIVATE Synchronization d3d12 dxgi)
   target_link_options(nascar09 PRIVATE -Wl,/MAP)
 endif ()
 

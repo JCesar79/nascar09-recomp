@@ -1,0 +1,432 @@
+// nascar09 - Phase 5: Pluggable Native Graphics Driver (Plume D3D12 / Vulkan)
+
+#include "gpu/native/native_driver.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <string_view>
+#include <vector>
+
+#include <rex/driver_module.h>
+#include <rex/gpu/xenos_graphics_driver.h>
+#include <rex/logging/log_category.h>
+
+#ifdef _WIN32
+#include "plume_d3d12.h"
+#endif
+#include "plume_vulkan.h"
+
+namespace n09::gpu {
+namespace {
+
+constexpr rex::u32 kFramesInFlight = 3;
+constexpr rex::u32 kRegCpRbRptrAddr = 0x01C3u;
+constexpr rex::u32 kRegCpRbRptr = 0x01C4u;
+constexpr rex::u32 kRegCpRbWptr = 0x01C5u;
+
+std::atomic<bool> g_native_active{false};
+std::atomic<bool> g_native_ever_active{false};
+std::atomic<rex::u64> g_guest_swaps{0};
+std::atomic<rex::u64> g_presented_frames{0};
+
+std::mutex g_frame_mutex;
+std::condition_variable g_frame_cv;
+bool g_frame_ready = false;
+
+void SignalGuestFrame() noexcept {
+  g_guest_swaps.fetch_add(1, std::memory_order_relaxed);
+  {
+    std::lock_guard lock(g_frame_mutex);
+    g_frame_ready = true;
+  }
+  g_frame_cv.notify_all();
+}
+
+enum class BackendKind {
+  kD3D12,
+  kVulkan,
+};
+
+class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
+ public:
+  explicit NativeGraphicsDriver(BackendKind backend)
+      : backend_(backend),
+        name_(backend == BackendKind::kVulkan ? "native-vulkan" : "native") {}
+
+  ~NativeGraphicsDriver() override { Shutdown(); }
+
+  std::string_view GetName() const override { return name_; }
+
+  rex::Result<void> Initialize(rex::IDriverContext&) override {
+    g_native_active.store(true, std::memory_order_release);
+    g_native_ever_active.store(true, std::memory_order_release);
+    REXLOG_INFO("[NATIVE-GPU] Driver '{}' initialized (Stage 5A Plume skeleton)", name_);
+    return {};
+  }
+
+  void Shutdown() override {
+    if (g_native_active.load(std::memory_order_acquire)) {
+      REXLOG_INFO("[NATIVE-GPU] Driver '{}' shutting down (guest_swaps={} presented={})", name_,
+                  g_guest_swaps.load(std::memory_order_relaxed),
+                  g_presented_frames.load(std::memory_order_relaxed));
+    }
+    ReleasePlume();
+    DetachTitle();
+    g_native_active.store(false, std::memory_order_release);
+  }
+
+  rex::Result<void> SetSurface(const rex::NativeWindow& window) override {
+    std::lock_guard lock(gpu_mutex_);
+    ReleasePlume();
+
+    if (window.type == rex::NativeWindow::Type::kNone || !window.window) {
+      REXLOG_INFO("[NATIVE-GPU] Surface cleared");
+      return {};
+    }
+
+#ifdef _WIN32
+    if (window.type != rex::NativeWindow::Type::kWin32) {
+      return std::unexpected(rex::Error{rex::ErrorCategory::kPlatform,
+                                        "Native Plume driver expects a Win32 HWND on Windows"});
+    }
+    plume::RenderWindow plume_win = reinterpret_cast<HWND>(window.window);
+#else
+    plume::RenderWindow plume_win = {};
+#endif
+
+    if (backend_ == BackendKind::kD3D12) {
+#ifdef _WIN32
+      auto iface = std::make_unique<plume::D3D12Interface>();
+      if (!iface->isValid()) {
+        return std::unexpected(rex::Error{rex::ErrorCategory::kPlatform,
+                                          "Failed to create Plume D3D12Interface"});
+      }
+      iface_ = std::move(iface);
+#else
+      return std::unexpected(rex::Error{rex::ErrorCategory::kNotImplemented,
+                                        "Plume D3D12 is only available on Windows"});
+#endif
+    } else {
+      auto iface = std::make_unique<plume::VulkanInterface>();
+      if (!iface->isValid()) {
+        return std::unexpected(rex::Error{rex::ErrorCategory::kPlatform,
+                                          "Failed to create Plume VulkanInterface"});
+      }
+      iface_ = std::move(iface);
+    }
+
+    const auto& names = iface_->getDeviceNames();
+    const std::string preferred = names.empty() ? std::string{} : names.front();
+    device_ = iface_->createDevice(preferred);
+    if (!device_) {
+      ReleasePlume();
+      return std::unexpected(rex::Error{rex::ErrorCategory::kPlatform,
+                                        "Failed to create Plume RenderDevice"});
+    }
+    REXLOG_INFO("[NATIVE-GPU] Plume '{}' device created: '{}'",
+                backend_ == BackendKind::kD3D12 ? "D3D12" : "Vulkan",
+                device_->getDescription().name);
+
+    queue_ = device_->createCommandQueue(plume::RenderCommandListType::DIRECT);
+    if (!queue_) {
+      ReleasePlume();
+      return std::unexpected(rex::Error{rex::ErrorCategory::kPlatform,
+                                        "Failed to create Plume DIRECT command queue"});
+    }
+
+    plume::RenderSwapChainDesc sc_desc(plume_win, plume::RenderFormat::B8G8R8A8_UNORM,
+                                       kFramesInFlight, false, kFramesInFlight);
+    swapchain_ = queue_->createSwapChain(sc_desc);
+    if (!swapchain_) {
+      ReleasePlume();
+      return std::unexpected(rex::Error{rex::ErrorCategory::kPlatform,
+                                        "Failed to create Plume RenderSwapChain"});
+    }
+    swapchain_->setVsyncEnabled(true);
+    if (swapchain_->isEmpty() || swapchain_->needsResize()) {
+      (void)swapchain_->resize();
+    }
+    RebuildSwapchainFramebuffers();
+
+    for (rex::u32 i = 0; i < kFramesInFlight; ++i) {
+      cmd_lists_[i] = queue_->createCommandList();
+      fences_[i] = device_->createCommandFence();
+      acquire_sems_[i] = device_->createCommandSemaphore();
+      present_sems_[i] = device_->createCommandSemaphore();
+      if (!cmd_lists_[i] || !fences_[i] || !acquire_sems_[i] || !present_sems_[i]) {
+        ReleasePlume();
+        return std::unexpected(rex::Error{rex::ErrorCategory::kPlatform,
+                                          "Failed to allocate Plume per-frame sync objects"});
+      }
+    }
+
+    REXLOG_INFO("[NATIVE-GPU] Swapchain ready: {}x{} ({} buffers)", swapchain_->getWidth(),
+                swapchain_->getHeight(), swapchain_->getTextureCount());
+    return {};
+  }
+
+  rex::Result<void> AttachTitle(const rex::TitleInfo& info, rex::IPhysicalMemory& memory,
+                                rex::IPhysicalWriteWatch&,
+                                rex::IGuestInterrupts& interrupts) override {
+    memory_ = &memory;
+    interrupts_ = &interrupts;
+    rptr_writeback_addr_.store(0, std::memory_order_release);
+    rb_wptr_.store(0, std::memory_order_release);
+    REXLOG_INFO("[NATIVE-GPU] Attached title 0x{:08X} ({}x{} @ {:.1f} Hz)", info.title_id,
+                info.video_mode.width, info.video_mode.height, info.video_mode.refresh_rate);
+    return {};
+  }
+
+  void DetachTitle() override {
+    memory_ = nullptr;
+    interrupts_ = nullptr;
+    rptr_writeback_addr_.store(0, std::memory_order_release);
+  }
+
+  rex::gpu::FrameStatus WaitForFrame(rex::u32 timeout_ms) override {
+    std::unique_lock lock(g_frame_mutex);
+    const bool ready = g_frame_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                                           [] { return g_frame_ready; });
+    if (ready) {
+      g_frame_ready = false;
+    }
+    return rex::gpu::FrameStatus{ready};
+  }
+
+  void ResizeSurface(rex::u32 width, rex::u32 height) override {
+    std::lock_guard lock(gpu_mutex_);
+    if (!swapchain_ || width == 0 || height == 0) {
+      return;
+    }
+    WaitAllFrames();
+    swap_fbs_.clear();
+    swapchain_->resize();
+    RebuildSwapchainFramebuffers();
+  }
+
+  bool BeginPresent() override {
+    std::lock_guard lock(gpu_mutex_);
+    if (!swapchain_ || swapchain_->isEmpty() || !queue_) {
+      return false;
+    }
+    if (swapchain_->needsResize()) {
+      WaitAllFrames();
+      swap_fbs_.clear();
+      if (!swapchain_->resize()) {
+        return false;
+      }
+      RebuildSwapchainFramebuffers();
+    }
+
+    const rex::u32 slot = frame_index_ % kFramesInFlight;
+    if (frame_submitted_[slot]) {
+      queue_->waitForCommandFence(fences_[slot].get());
+      frame_submitted_[slot] = false;
+    }
+
+    rex::u32 tex_idx = 0;
+    if (!swapchain_->acquireTexture(acquire_sems_[slot].get(), &tex_idx)) {
+      return false;
+    }
+    if (tex_idx >= swap_fbs_.size() || !swap_fbs_[tex_idx]) {
+      return false;
+    }
+
+    current_slot_ = slot;
+    current_tex_idx_ = tex_idx;
+
+    plume::RenderCommandList* cmd = cmd_lists_[slot].get();
+    plume::RenderTexture* bb = swapchain_->getTexture(tex_idx);
+    cmd->begin();
+    cmd->barriers(plume::RenderBarrierStage::GRAPHICS,
+                  plume::RenderTextureBarrier(bb, plume::RenderTextureLayout::COLOR_WRITE));
+    cmd->setFramebuffer(swap_fbs_[tex_idx].get());
+    cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, static_cast<float>(swapchain_->getWidth()),
+                                            static_cast<float>(swapchain_->getHeight())));
+    cmd->setScissors(plume::RenderRect(0, 0, static_cast<int32_t>(swapchain_->getWidth()),
+                                       static_cast<int32_t>(swapchain_->getHeight())));
+    // Stage 5A sentinel clear (dark slate blue) confirming Plume live swapchain.
+    cmd->clearColor(0, plume::RenderColor(0.07f, 0.11f, 0.18f, 1.0f));
+    return true;
+  }
+
+  void RenderOverlays(ImDrawData&) override {
+    // ImGui overlay renderer bridge arrives in Stage 5B.
+  }
+
+  void EndPresent() override {
+    std::lock_guard lock(gpu_mutex_);
+    if (!swapchain_ || !queue_) {
+      return;
+    }
+    const rex::u32 slot = current_slot_;
+    const rex::u32 tex_idx = current_tex_idx_;
+    plume::RenderCommandList* cmd = cmd_lists_[slot].get();
+    plume::RenderTexture* bb = swapchain_->getTexture(tex_idx);
+    cmd->barriers(plume::RenderBarrierStage::GRAPHICS,
+                  plume::RenderTextureBarrier(bb, plume::RenderTextureLayout::PRESENT));
+    cmd->end();
+
+    const plume::RenderCommandList* list_ptr = cmd;
+    plume::RenderCommandSemaphore* wait_sem = acquire_sems_[slot].get();
+    plume::RenderCommandSemaphore* sig_sem = present_sems_[slot].get();
+    queue_->executeCommandLists(&list_ptr, 1, &wait_sem, 1, &sig_sem, 1, fences_[slot].get());
+    frame_submitted_[slot] = true;
+    swapchain_->present(tex_idx, &sig_sem, 1);
+
+    ++frame_index_;
+    g_presented_frames.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  // Minimal IXenosGraphicsDriver stubs so guest Vd* / ring-buffer calls complete cleanly.
+  void InitializeRingBuffer(rex::u32, rex::u32) override {
+    rb_wptr_.store(0, std::memory_order_release);
+  }
+
+  void EnableReadPointerWriteBack(rex::u32 address, rex::u32) override {
+    rptr_writeback_addr_.store(address, std::memory_order_release);
+    WriteBackReadPointer(rb_wptr_.load(std::memory_order_acquire));
+  }
+
+  rex::u32 ReadRegister(rex::u32 index) override {
+    if (index == kRegCpRbRptr || index == kRegCpRbWptr) {
+      return rb_wptr_.load(std::memory_order_acquire);
+    }
+    if (index == kRegCpRbRptrAddr) {
+      return rptr_writeback_addr_.load(std::memory_order_acquire);
+    }
+    return 0;
+  }
+
+  void WriteRegister(rex::u32 index, rex::u32 value) override {
+    if (index == kRegCpRbWptr) {
+      rb_wptr_.store(value, std::memory_order_release);
+      WriteBackReadPointer(value);
+    } else if (index == kRegCpRbRptrAddr) {
+      rptr_writeback_addr_.store(value, std::memory_order_release);
+    }
+  }
+
+ private:
+  void WriteBackReadPointer(rex::u32 value) {
+    const rex::u32 addr = rptr_writeback_addr_.load(std::memory_order_acquire);
+    if (memory_ && addr != 0) {
+      (void)memory_->StoreRelease32(addr, value);
+    }
+  }
+
+  void RebuildSwapchainFramebuffers() {
+    swap_fbs_.clear();
+    if (!device_ || !swapchain_ || swapchain_->isEmpty()) {
+      return;
+    }
+    const rex::u32 count = swapchain_->getTextureCount();
+    swap_fbs_.reserve(count);
+    for (rex::u32 i = 0; i < count; ++i) {
+      const plume::RenderTexture* tex = swapchain_->getTexture(i);
+      plume::RenderFramebufferDesc fb_desc(&tex, 1);
+      swap_fbs_.push_back(device_->createFramebuffer(fb_desc));
+    }
+  }
+
+  void WaitAllFrames() {
+    if (!queue_) {
+      return;
+    }
+    for (rex::u32 i = 0; i < kFramesInFlight; ++i) {
+      if (frame_submitted_[i] && fences_[i]) {
+        queue_->waitForCommandFence(fences_[i].get());
+        frame_submitted_[i] = false;
+      }
+    }
+  }
+
+  void ReleasePlume() {
+    WaitAllFrames();
+    swap_fbs_.clear();
+    for (rex::u32 i = 0; i < kFramesInFlight; ++i) {
+      cmd_lists_[i].reset();
+      fences_[i].reset();
+      acquire_sems_[i].reset();
+      present_sems_[i].reset();
+      frame_submitted_[i] = false;
+    }
+    swapchain_.reset();
+    queue_.reset();
+    device_.reset();
+    iface_.reset();
+    frame_index_ = 0;
+  }
+
+  BackendKind backend_;
+  std::string_view name_;
+  std::mutex gpu_mutex_;
+
+  std::unique_ptr<plume::RenderInterface> iface_;
+  std::unique_ptr<plume::RenderDevice> device_;
+  std::unique_ptr<plume::RenderCommandQueue> queue_;
+  std::unique_ptr<plume::RenderSwapChain> swapchain_;
+  std::vector<std::unique_ptr<plume::RenderFramebuffer>> swap_fbs_;
+  std::unique_ptr<plume::RenderCommandList> cmd_lists_[kFramesInFlight];
+  std::unique_ptr<plume::RenderCommandFence> fences_[kFramesInFlight];
+  std::unique_ptr<plume::RenderCommandSemaphore> acquire_sems_[kFramesInFlight];
+  std::unique_ptr<plume::RenderCommandSemaphore> present_sems_[kFramesInFlight];
+  bool frame_submitted_[kFramesInFlight]{};
+  rex::u32 frame_index_ = 0;
+  rex::u32 current_slot_ = 0;
+  rex::u32 current_tex_idx_ = 0;
+
+  rex::IPhysicalMemory* memory_ = nullptr;
+  rex::IGuestInterrupts* interrupts_ = nullptr;
+  std::atomic<rex::u32> rptr_writeback_addr_{0};
+  std::atomic<rex::u32> rb_wptr_{0};
+};
+
+std::unique_ptr<rex::IDriver> CreateNativeD3D12Driver() {
+#ifdef _WIN32
+  return std::make_unique<NativeGraphicsDriver>(BackendKind::kD3D12);
+#else
+  return std::make_unique<NativeGraphicsDriver>(BackendKind::kVulkan);
+#endif
+}
+
+std::unique_ptr<rex::IDriver> CreateNativeVulkanDriver() {
+  return std::make_unique<NativeGraphicsDriver>(BackendKind::kVulkan);
+}
+
+class NativeGraphicsDriverModule final : public rex::Module, public rex::IDriverModule {
+ public:
+  REX_MODULE_NAME("nascar09-native-gpu")
+  REX_SERVES(rex::IDriverModule)
+
+  std::span<const rex::DriverRegistration> GetDrivers() const override {
+    static const rex::DriverRegistration kDrivers[] = {
+        {rex::DriverType::kGraphics, "native", rex::GraphicsFamily::kXenos,
+         &CreateNativeD3D12Driver},
+        {rex::DriverType::kGraphics, "native-vulkan", rex::GraphicsFamily::kXenos,
+         &CreateNativeVulkanDriver},
+    };
+    return kDrivers;
+  }
+};
+
+NativeGraphicsDriverModule g_driver_module;
+
+}  // namespace
+
+bool IsNativeRendererActive() noexcept {
+  return g_native_active.load(std::memory_order_relaxed);
+}
+
+rex::IModule* GetNativeGraphicsDriverModule() {
+  return &g_driver_module;
+}
+
+void NotifyNativeGuestSwap() noexcept {
+  SignalGuestFrame();
+}
+
+}  // namespace n09::gpu
