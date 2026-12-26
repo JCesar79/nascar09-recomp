@@ -12,8 +12,6 @@
 #include <rex/settings_registry.h>
 
 #include "generated/default/nascar09_init.h"
-#include "gpu/native/d3d9_hooks.h"
-#include "gpu/native/native_driver.h"
 #include "n09_settings.h"
 
 class Nascar09App : public rex::app::TitleApp {
@@ -23,11 +21,6 @@ class Nascar09App : public rex::app::TitleApp {
   }
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
-    modules.push_back(n09::gpu::GetNativeGraphicsDriverModule());
-    TitleApp::OnRegisterModules(modules);
-  }
-
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     return TitleApp::OnConfigure(settings);
   }
@@ -113,7 +106,6 @@ class Nascar09App : public rex::app::TitleApp {
     n09::LogAudioDspStats();
     n09::LogThreadingStats();
     n09::LogGraphicsStats();
-    n09::gpu::LogNativeD3D9Stats();
     TitleApp::OnTitleUnload(title);
   }
 

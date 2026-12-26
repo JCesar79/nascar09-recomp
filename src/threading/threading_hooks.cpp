@@ -2,7 +2,6 @@
 // and Win32 WaitOnAddress Job Manager.
 
 #include "generated/default/nascar09_funcs.h"
-#include "gpu/native/native_driver.h"
 #include "n09_settings.h"
 
 #include <algorithm>
@@ -364,20 +363,6 @@ REX_HOOK_RAW(sub_82659E98) {  // JobWorker::Run
 // ============================================================================
 
 REX_HOOK_RAW(sub_827C5D30) {
-  if (n09::gpu::IsNativeRendererActive()) {
-    const u32 wait_ctx = ctx.r3.u32;
-    if (wait_ctx >= 0x10000u) {
-      const u32 dev = REX_LOAD_U32(wait_ctx + 0u);
-      if (dev >= 0x10000u) {
-        const u32 wb = REX_LOAD_U32(dev + 10896u);
-        if (wb >= 0x10000u) {
-          REX_STORE_U32(wb + 0u, REX_LOAD_U32(dev + 10908u));
-        }
-      }
-    }
-    ctx.r3.u64 = 0;  // 0 = stop spinning
-    return;
-  }
   if (!n09::g_spin_pauses.load(std::memory_order_relaxed)) [[unlikely]] {
     REX_MUSTTAIL return __imp__sub_827C5D30(ctx, base);
   }

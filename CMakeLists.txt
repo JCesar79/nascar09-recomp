@@ -15,9 +15,6 @@ else ()
 endif ()
 rexglue_project(nascar09 OUTPUT_DIR generated/default)
 
-set(PLUME_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-add_subdirectory(thirdparty/plume EXCLUDE_FROM_ALL)
-
 # Host sources. src/main.cpp stays on the executable.
 set(NASCAR09_HOST_SOURCES
   src/nascar09_hooks.cpp
@@ -28,10 +25,6 @@ set(NASCAR09_HOST_SOURCES
   src/audio/rwac_codecs_native.cpp
   src/threading/threading_hooks.cpp
   src/gpu/graphics_hooks.cpp
-  src/gpu/native/native_driver.cpp
-  src/gpu/native/native_renderer.cpp
-  src/gpu/native/imgui_overlay.cpp
-  src/gpu/native/d3d9_hooks.cpp
 )
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
@@ -45,20 +38,11 @@ else ()
 endif ()
 
 rexglue_setup_target(nascar09)
-target_link_libraries(nascar09_common PRIVATE plume)
-target_link_libraries(nascar09 PRIVATE nascar09_common plume)
-
-if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/shaders/shader_cache.cpp")
-  target_sources(nascar09 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/generated/shaders/shader_cache.cpp")
-  target_include_directories(nascar09_common PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/generated/shaders")
-  target_include_directories(nascar09 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/generated/shaders")
-  target_compile_definitions(nascar09_common PRIVATE N09_HAS_SHADER_CACHE=1)
-  target_compile_definitions(nascar09 PRIVATE N09_HAS_SHADER_CACHE=1)
-endif ()
+target_link_libraries(nascar09 PRIVATE nascar09_common)
 
 if (WIN32)
   target_compile_definitions(nascar09_common PRIVATE _CRT_SECURE_NO_WARNINGS)
-  target_link_libraries(nascar09 PRIVATE Synchronization d3d12 dxgi)
+  target_link_libraries(nascar09 PRIVATE Synchronization)
   target_link_options(nascar09 PRIVATE -Wl,/MAP)
 endif ()
 
