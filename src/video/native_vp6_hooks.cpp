@@ -1,6 +1,8 @@
 // nascar09 - Phase 2: Native On2 VP6.1 Video Decoder Hooks (4 hooks)
 
 #include "generated/default/nascar09_funcs.h"
+#include "gpu/native/native_driver.h"
+#include "gpu/native/native_renderer.h"
 #include "n09_settings.h"
 #include "video/native_vp6.h"
 
@@ -180,8 +182,17 @@ REX_HOOK_RAW(sub_82459A10) {
     REX_MUSTTAIL return __imp__sub_82459A10(ctx, base);
   }
   const u32 rend = ctx.r3.u32;
-  if (!rend || REX_LOAD_U32(rend + 48u) != 0u) {
+  if (!rend) {
     REX_MUSTTAIL return __imp__sub_82459A10(ctx, base);
+  }
+  if (REX_LOAD_U32(rend + 48u) != 0u) {
+    __imp__sub_82459A10(ctx, base);
+    if (n09::gpu::IsNativeRendererActive()) {
+      n09::gpu::MarkGuestTextureDirty(REX_LOAD_U32(rend + 4u));
+      n09::gpu::MarkGuestTextureDirty(REX_LOAD_U32(rend + 8u));
+      n09::gpu::MarkGuestTextureDirty(REX_LOAD_U32(rend + 12u));
+    }
+    return;
   }
 
   const u32 yuv_base = ctx.r6.u32;
@@ -238,6 +249,11 @@ REX_HOOK_RAW(sub_82459A10) {
     src_v += uv_src_stride;
   }
 
+  if (n09::gpu::IsNativeRendererActive()) {
+    n09::gpu::MarkGuestTextureDirty(dst_y_va);
+    n09::gpu::MarkGuestTextureDirty(dst_u_va);
+    n09::gpu::MarkGuestTextureDirty(dst_v_va);
+  }
   n09::g_vp6_copies.fetch_add(1, std::memory_order_relaxed);
   ctx.r3.s64 = 0;
 }

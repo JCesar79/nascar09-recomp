@@ -29,6 +29,7 @@ set(NASCAR09_HOST_SOURCES
   src/threading/threading_hooks.cpp
   src/gpu/graphics_hooks.cpp
   src/gpu/native/native_driver.cpp
+  src/gpu/native/native_renderer.cpp
   src/gpu/native/d3d9_hooks.cpp
 )
 
@@ -45,6 +46,14 @@ endif ()
 rexglue_setup_target(nascar09)
 target_link_libraries(nascar09_common PRIVATE plume)
 target_link_libraries(nascar09 PRIVATE nascar09_common plume)
+
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/shaders/shader_cache.cpp")
+  target_sources(nascar09 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/generated/shaders/shader_cache.cpp")
+  target_include_directories(nascar09_common PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/generated/shaders")
+  target_include_directories(nascar09 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/generated/shaders")
+  target_compile_definitions(nascar09_common PRIVATE N09_HAS_SHADER_CACHE=1)
+  target_compile_definitions(nascar09 PRIVATE N09_HAS_SHADER_CACHE=1)
+endif ()
 
 if (WIN32)
   target_compile_definitions(nascar09_common PRIVATE _CRT_SECURE_NO_WARNINGS)

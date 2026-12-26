@@ -1,6 +1,7 @@
 // nascar09 - Phase 5: Pluggable Native Graphics Driver (Plume D3D12 / Vulkan)
 
 #include "gpu/native/native_driver.h"
+#include "gpu/native/native_renderer.h"
 
 #include <atomic>
 #include <chrono>
@@ -8,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <rex/driver_module.h>
@@ -15,6 +17,16 @@
 #include <rex/logging/log_category.h>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 #include "plume_d3d12.h"
 #endif
 #include "plume_vulkan.h"
@@ -165,22 +177,96 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
 
     REXLOG_INFO("[NATIVE-GPU] Swapchain ready: {}x{} ({} buffers)", swapchain_->getWidth(),
                 swapchain_->getHeight(), swapchain_->getTextureCount());
+
+    renderer_ = std::make_unique<NativeRenderer>();
+    if (!renderer_->Initialize(device_.get(), queue_.get(), &queue_mutex_,
+                               backend_ == BackendKind::kVulkan)) {
+      REXLOG_WARN("[NATIVE-GPU] NativeRenderer failed to initialize (falling back to clear)");
+      renderer_.reset();
+    }
     return {};
   }
 
   rex::Result<void> AttachTitle(const rex::TitleInfo& info, rex::IPhysicalMemory& memory,
                                 rex::IPhysicalWriteWatch&,
                                 rex::IGuestInterrupts& interrupts) override {
+    vblank_thread_.Reset();
     memory_ = &memory;
     interrupts_ = &interrupts;
     rptr_writeback_addr_.store(0, std::memory_order_release);
     rb_wptr_.store(0, std::memory_order_release);
+    vblank_ticks_.store(0, std::memory_order_relaxed);
+
+    auto thr_res = interrupts_->StartHostThread(
+        "NativeVBlank", [this](std::stop_token st) {
+          constexpr auto kPeriod = std::chrono::nanoseconds(16'666'667);  // 60.00 Hz
+#ifdef _WIN32
+          HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr,
+                                                 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                 TIMER_ALL_ACCESS);
+          if (!timer) {
+            timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+          }
+#endif
+          auto next_tick = std::chrono::steady_clock::now() + kPeriod;
+          while (!st.stop_requested()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (next_tick > now) {
+              const auto rem_ns =
+                  std::chrono::duration_cast<std::chrono::nanoseconds>(next_tick - now).count();
+#ifdef _WIN32
+              if (timer) {
+                LARGE_INTEGER due{};
+                due.QuadPart = -std::max<long long>(1, rem_ns / 100);
+                if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+                  WaitForSingleObject(timer, INFINITE);
+                } else {
+                  std::this_thread::sleep_until(next_tick);
+                }
+              } else {
+                std::this_thread::sleep_until(next_tick);
+              }
+#else
+              std::this_thread::sleep_until(next_tick);
+#endif
+            }
+            if (st.stop_requested()) {
+              break;
+            }
+            if (interrupts_) {
+              (void)interrupts_->RaiseGraphicsInterrupt(0, 2);
+              vblank_ticks_.fetch_add(1, std::memory_order_relaxed);
+            }
+            next_tick += kPeriod;
+            const auto after = std::chrono::steady_clock::now();
+            if (after > next_tick + kPeriod) {
+              next_tick = after + kPeriod;
+            }
+          }
+#ifdef _WIN32
+          if (timer) {
+            CloseHandle(timer);
+          }
+#endif
+        });
+    if (thr_res) {
+      vblank_thread_ = std::move(*thr_res);
+    } else {
+      REXLOG_WARN("[NATIVE-GPU] Failed to start NativeVBlank thread: {}",
+                  thr_res.error().GetDescription());
+    }
+
     REXLOG_INFO("[NATIVE-GPU] Attached title 0x{:08X} ({}x{} @ {:.1f} Hz)", info.title_id,
                 info.video_mode.width, info.video_mode.height, info.video_mode.refresh_rate);
     return {};
   }
 
   void DetachTitle() override {
+    vblank_thread_.Reset();
+    if (memory_ || interrupts_) {
+      REXLOG_INFO("[NATIVE-GPU] Detached title (vblank_ticks={})",
+                  vblank_ticks_.load(std::memory_order_relaxed));
+    }
     memory_ = nullptr;
     interrupts_ = nullptr;
     rptr_writeback_addr_.store(0, std::memory_order_release);
@@ -223,13 +309,19 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
 
     const rex::u32 slot = frame_index_ % kFramesInFlight;
     if (frame_submitted_[slot]) {
-      queue_->waitForCommandFence(fences_[slot].get());
+      {
+        std::lock_guard qlock(queue_mutex_);
+        queue_->waitForCommandFence(fences_[slot].get());
+      }
       frame_submitted_[slot] = false;
     }
 
     rex::u32 tex_idx = 0;
-    if (!swapchain_->acquireTexture(acquire_sems_[slot].get(), &tex_idx)) {
-      return false;
+    {
+      std::lock_guard qlock(queue_mutex_);
+      if (!swapchain_->acquireTexture(acquire_sems_[slot].get(), &tex_idx)) {
+        return false;
+      }
     }
     if (tex_idx >= swap_fbs_.size() || !swap_fbs_[tex_idx]) {
       return false;
@@ -248,8 +340,13 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
                                             static_cast<float>(swapchain_->getHeight())));
     cmd->setScissors(plume::RenderRect(0, 0, static_cast<int32_t>(swapchain_->getWidth()),
                                        static_cast<int32_t>(swapchain_->getHeight())));
-    // Stage 5A sentinel clear (dark slate blue) confirming Plume live swapchain.
-    cmd->clearColor(0, plume::RenderColor(0.07f, 0.11f, 0.18f, 1.0f));
+    // Fallback clear if no guest frame has been rendered yet; otherwise blit offscreen RT.
+    if (renderer_ && renderer_->HasRenderedFrame()) {
+      cmd->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+      renderer_->BlitToSwapchain(cmd, swapchain_->getWidth(), swapchain_->getHeight());
+    } else {
+      cmd->clearColor(0, plume::RenderColor(0.07f, 0.11f, 0.18f, 1.0f));
+    }
     return true;
   }
 
@@ -273,9 +370,12 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
     const plume::RenderCommandList* list_ptr = cmd;
     plume::RenderCommandSemaphore* wait_sem = acquire_sems_[slot].get();
     plume::RenderCommandSemaphore* sig_sem = present_sems_[slot].get();
-    queue_->executeCommandLists(&list_ptr, 1, &wait_sem, 1, &sig_sem, 1, fences_[slot].get());
-    frame_submitted_[slot] = true;
-    swapchain_->present(tex_idx, &sig_sem, 1);
+    {
+      std::lock_guard qlock(queue_mutex_);
+      queue_->executeCommandLists(&list_ptr, 1, &wait_sem, 1, &sig_sem, 1, fences_[slot].get());
+      frame_submitted_[slot] = true;
+      swapchain_->present(tex_idx, &sig_sem, 1);
+    }
 
     ++frame_index_;
     g_presented_frames.fetch_add(1, std::memory_order_relaxed);
@@ -338,6 +438,7 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
     }
     for (rex::u32 i = 0; i < kFramesInFlight; ++i) {
       if (frame_submitted_[i] && fences_[i]) {
+        std::lock_guard qlock(queue_mutex_);
         queue_->waitForCommandFence(fences_[i].get());
         frame_submitted_[i] = false;
       }
@@ -346,6 +447,10 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
 
   void ReleasePlume() {
     WaitAllFrames();
+    if (renderer_) {
+      renderer_->Shutdown();
+      renderer_.reset();
+    }
     swap_fbs_.clear();
     for (rex::u32 i = 0; i < kFramesInFlight; ++i) {
       cmd_lists_[i].reset();
@@ -364,11 +469,13 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
   BackendKind backend_;
   std::string_view name_;
   std::mutex gpu_mutex_;
+  std::mutex queue_mutex_;  // Leaf mutex: strictly gpu_mutex_ -> queue_mutex_ or renderer::mutex_ -> queue_mutex_
 
   std::unique_ptr<plume::RenderInterface> iface_;
   std::unique_ptr<plume::RenderDevice> device_;
   std::unique_ptr<plume::RenderCommandQueue> queue_;
   std::unique_ptr<plume::RenderSwapChain> swapchain_;
+  std::unique_ptr<NativeRenderer> renderer_;
   std::vector<std::unique_ptr<plume::RenderFramebuffer>> swap_fbs_;
   std::unique_ptr<plume::RenderCommandList> cmd_lists_[kFramesInFlight];
   std::unique_ptr<plume::RenderCommandFence> fences_[kFramesInFlight];
@@ -381,6 +488,8 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
 
   rex::IPhysicalMemory* memory_ = nullptr;
   rex::IGuestInterrupts* interrupts_ = nullptr;
+  rex::ScopeGuard vblank_thread_;
+  std::atomic<rex::u64> vblank_ticks_{0};
   std::atomic<rex::u32> rptr_writeback_addr_{0};
   std::atomic<rex::u32> rb_wptr_{0};
 };
