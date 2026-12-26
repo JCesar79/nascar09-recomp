@@ -18,6 +18,7 @@
 
 namespace {
 std::recursive_mutex g_res_table_mutex;
+std::recursive_mutex g_tod_mutex;
 
 inline bool UseNativeCrtMath() noexcept {
   return n09::g_native_crt_math.load(std::memory_order_relaxed);
@@ -313,6 +314,63 @@ REX_HOOK_RAW(sub_82564D78) {
     }
   }
   ctx.r3.u64 = 0;
+}
+
+// ============================================================================
+// Time-of-Day / Lighting Cache Mutex + Bounds Guard
+// (prevents OnLoad race crash) (4 hooks)
+// ============================================================================
+
+REX_HOOK_RAW(sub_825ECD48) {
+  // Always acquires g_tod_mutex strictly inside sub_825ECF30's guest mutex.
+  std::lock_guard<std::recursive_mutex> lock(g_tod_mutex);
+  __imp__sub_825ECD48(ctx, base);
+}
+
+REX_HOOK_RAW(sub_825ED4D0) {
+  std::lock_guard<std::recursive_mutex> lock(g_tod_mutex);
+  const u32 obj = ctx.r3.u32;
+  __imp__sub_825ED4D0(ctx, base);
+  if (obj != 0) {
+    REX_STORE_U32(obj + 64u, 0xFFFFFFFFu);
+    REX_STORE_U32(obj + 68u, 0xFFFFFFFFu);
+    REX_STORE_U32(obj + 92u, 0u);
+    REX_STORE_U32(obj + 104u, 0u);
+  }
+}
+
+REX_HOOK_RAW(sub_825ED140) {
+  std::lock_guard<std::recursive_mutex> lock(g_tod_mutex);
+  const u32 obj = ctx.r3.u32;
+  if (!obj || !REX_LOAD_U32(obj + 104u)) {
+    if (ctx.r5.u32) REX_STORE_U32(ctx.r5.u32, 0u);
+    if (ctx.r6.u32) REX_STORE_U32(ctx.r6.u32, 0u);
+    if (ctx.r7.u32) REX_STORE_U32(ctx.r7.u32, 0u);
+    return;
+  }
+  __imp__sub_825ED140(ctx, base);
+}
+
+REX_HOOK_RAW(sub_825ED720) {
+  std::lock_guard<std::recursive_mutex> lock(g_tod_mutex);
+  const u32 slot = ctx.r3.u32;
+  const u32 idx = ctx.r4.u32;
+  if (!slot) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  const u32 table = REX_LOAD_U32(slot + 8u);
+  const u32 count = REX_LOAD_U32(slot + 24u);
+  if (!table || idx >= count) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  const u32 off = REX_LOAD_U32(table + (idx << 2));
+  if (off == 0xFFFFFFFFu) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  ctx.r3.u64 = static_cast<u32>(table + off);
 }
 
 // ============================================================================

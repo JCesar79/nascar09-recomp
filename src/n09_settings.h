@@ -19,12 +19,14 @@ inline std::atomic<bool> g_spin_pauses{true};
 inline std::atomic<bool> g_smart_frame_wait{true};
 inline std::atomic<bool> g_native_threading{true};
 inline std::atomic<bool> g_native_job_sync{true};
+inline std::atomic<bool> g_hdr_lum_stabilize{true};
 
 // Shutdown/unload diagnostics implemented by each subsystem hook TU.
 void LogIoStats();
 void LogVideoStats();
 void LogAudioDspStats();
 void LogThreadingStats();
+void LogGraphicsStats();
 
 class N09Settings : public rex::SettingOwner {
  public:
@@ -43,6 +45,8 @@ class N09Settings : public rex::SettingOwner {
               rex::kLockedInGame);
   REX_SETTING(bool, native_job_sync, true,
               "Use Win32 WaitOnAddress for Job Manager worker threads", rex::kLockedInGame);
+  REX_SETTING(bool, hdr_lum_stabilize, true,
+              "Stabilize native HDR luminance readback (fixes readback_resolve=fast flicker)");
 
   void BindAtomics(std::vector<rex::ScopeGuard>& guards) {
     guards.push_back(native_crt_math.Bind([](const bool& v) {
@@ -68,6 +72,9 @@ class N09Settings : public rex::SettingOwner {
     }));
     guards.push_back(native_job_sync.Bind([](const bool& v) {
       g_native_job_sync.store(v, std::memory_order_relaxed);
+    }));
+    guards.push_back(hdr_lum_stabilize.Bind([](const bool& v) {
+      g_hdr_lum_stabilize.store(v, std::memory_order_relaxed);
     }));
   }
 };

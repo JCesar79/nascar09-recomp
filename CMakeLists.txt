@@ -24,6 +24,7 @@ set(NASCAR09_HOST_SOURCES
   src/video/native_vp6_hooks.cpp
   src/audio/rwac_codecs_native.cpp
   src/threading/threading_hooks.cpp
+  src/gpu/graphics_hooks.cpp
 )
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
@@ -40,6 +41,7 @@ rexglue_setup_target(nascar09)
 target_link_libraries(nascar09 PRIVATE nascar09_common)
 
 if (WIN32)
+  target_compile_definitions(nascar09_common PRIVATE _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(nascar09 PRIVATE Synchronization)
   target_link_options(nascar09 PRIVATE -Wl,/MAP)
 endif ()

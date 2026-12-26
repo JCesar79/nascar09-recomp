@@ -1,6 +1,7 @@
 // nascar09 - ReXGlue Recompiled Project
 
 #include <filesystem>
+#include <string>
 #include <vector>
 
 #include <rex/app/title_app.h>
@@ -8,6 +9,7 @@
 #include <rex/filesystem/mount.h>
 #include <rex/logging/log_category.h>
 #include <rex/path_settings.h>
+#include <rex/settings_registry.h>
 
 #include "generated/default/nascar09_init.h"
 #include "n09_settings.h"
@@ -19,6 +21,10 @@ class Nascar09App : public rex::app::TitleApp {
   }
 
  protected:
+  rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
+    return TitleApp::OnConfigure(settings);
+  }
+
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     const std::filesystem::path cache_dir = REX_PATHS().user_root.Get() / "cache_partition";
     std::error_code ec;
@@ -55,11 +61,42 @@ class Nascar09App : public rex::app::TitleApp {
         n09::g_native_rwac_dsp.load(std::memory_order_relaxed));
     REXLOG_INFO(
         "[N09] Stage 3B threading: spin_pauses={} smart_frame_wait={} native_threading={} "
-        "native_job_sync={}",
+        "native_job_sync={} hdr_lum_stabilize={}",
         n09::g_spin_pauses.load(std::memory_order_relaxed),
         n09::g_smart_frame_wait.load(std::memory_order_relaxed),
         n09::g_native_threading.load(std::memory_order_relaxed),
-        n09::g_native_job_sync.load(std::memory_order_relaxed));
+        n09::g_native_job_sync.load(std::memory_order_relaxed),
+        n09::g_hdr_lum_stabilize.load(std::memory_order_relaxed));
+
+    {
+      std::string batch;
+      int count = 0;
+      for (const rex::SettingBase* s : REX_SETTINGS().Enumerate()) {
+        if (!s) continue;
+        const std::string& name = s->GetName();
+        if (!name.starts_with("gpu.")) continue;
+        const std::string val = s->GetText();
+        const std::string def = s->GetDefaultText();
+        if (!batch.empty()) batch += "  ";
+        batch += name;
+        batch += '=';
+        batch += val;
+        if (val != def) {
+          batch += " (default=";
+          batch += def;
+          batch += ')';
+        }
+        if (++count == 6) {
+          REXLOG_INFO("[N09] GPU settings: {}", batch);
+          batch.clear();
+          count = 0;
+        }
+      }
+      if (!batch.empty()) {
+        REXLOG_INFO("[N09] GPU settings: {}", batch);
+      }
+    }
+
     return TitleApp::OnTitleLaunch(title);
   }
 
@@ -68,6 +105,7 @@ class Nascar09App : public rex::app::TitleApp {
     n09::LogVideoStats();
     n09::LogAudioDspStats();
     n09::LogThreadingStats();
+    n09::LogGraphicsStats();
     TitleApp::OnTitleUnload(title);
   }
 
