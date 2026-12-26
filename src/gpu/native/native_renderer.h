@@ -58,10 +58,22 @@ class NativeRenderer {
 
   // Guest D3D9 callbacks (invoked from d3d9_hooks.cpp with guest memory base).
   void OnCreateShader(rex::u32 guest_obj_va, rex::u64 hash, bool is_vs);
+  void OnSetStreamSource(rex::u32 dev_va, rex::u32 stream, rex::u32 vb_va, rex::u32 offset_bytes,
+                         rex::u32 stride);
+  void OnBeginCommandBuffer(rex::u32 dev_va, rex::u32 cmdbuf_va);
+  void OnRunCommandBuffer(rex::u32 dev_va, rex::u32 cmdbuf_va, rex::u8* base);
   void OnClear(rex::u32 dev_va, rex::u32 flags, const float rgba[4], float z, rex::u32 stencil,
                rex::u8* base);
+  void OnBeginTiling(rex::u32 dev_va, rex::u32 flags, rex::u32 count, rex::u32 rects_va,
+                     rex::u8* base);
+  void OnEndTilingBegin(rex::u32 dev_va, rex::u32 resolve_flags, rex::u32 dst_tex_va,
+                        rex::u32 clear_color_va, float clear_z, rex::u32 clear_stencil,
+                        rex::u8* base);
+  void OnEndTilingEnd();
   void OnDraw(const NativeDrawParams& params, rex::u8* base);
-  void OnResolve(rex::u32 dev_va, rex::u32 flags, rex::u32 dst_tex_va, rex::u8* base);
+  void OnResolve(rex::u32 dev_va, rex::u32 flags, rex::u32 src_rect_va, rex::u32 dst_tex_va,
+                 rex::u32 dst_pt_va, rex::u32 clear_color_va, float clear_z,
+                 rex::u32 clear_stencil, rex::u8* base);
   void OnSwap(rex::u32 dev_va, rex::u32 front_tex_va, rex::u8* base);
 
   void LogStats() const;
@@ -71,7 +83,10 @@ class NativeRenderer {
   static constexpr rex::u32 kPresentBuffers = 3;
   static constexpr rex::u32 kOffscreenW = 1280;
   static constexpr rex::u32 kOffscreenH = 720;
-  static constexpr rex::u64 kUploadRingBytes = 32ull * 1024ull * 1024ull;
+  static constexpr rex::u64 kUploadRingBytes = 64ull * 1024ull * 1024ull;
+  static constexpr rex::u32 kVbCacheMinBytes = 256u;
+  static constexpr rex::u64 kVbCacheMaxBytes = 16ull * 1024ull * 1024ull;
+  static constexpr rex::u64 kMaxVbCacheBytes = 128ull * 1024ull * 1024ull;
 
   static constexpr rex::u32 kMaxTex2DSlots = 2048;
   static constexpr rex::u32 kMaxTex3DSlots = 64;
@@ -107,17 +122,110 @@ class NativeRenderer {
     rex::u64 vdecl_hash = 0;
     rex::u32 rb_depth = 0;
     rex::u32 rb_stencil_refmask = 0;
-    rex::u32 rb_blend0 = 0;
+    rex::u32 rb_blend[4]{};
     rex::u32 color_mask = 0xFu;
     rex::u32 cull_face = 0;
     plume::RenderPrimitiveTopology topology = plume::RenderPrimitiveTopology::TRIANGLE_LIST;
-    plume::RenderFormat rt_format = plume::RenderFormat::R8G8B8A8_UNORM;
+    rex::u32 rt_count = 1;
+    plume::RenderFormat rt_formats[4] = {
+        plume::RenderFormat::R8G8B8A8_UNORM, plume::RenderFormat::UNKNOWN,
+        plume::RenderFormat::UNKNOWN, plume::RenderFormat::UNKNOWN};
     plume::RenderFormat ds_format = plume::RenderFormat::D32_FLOAT_S8_UINT;
     bool has_ps = true;
     bool operator==(const PsoKey& o) const noexcept;
   };
   struct PsoKeyHash {
     size_t operator()(const PsoKey& k) const noexcept;
+  };
+
+  struct ManagedTarget {
+    std::unique_ptr<plume::RenderTexture> owned_texture;
+    plume::RenderTexture* texture = nullptr;
+    rex::u32 edram_base = 0;
+    rex::u32 width = 0;
+    rex::u32 height = 0;
+    plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
+    plume::RenderTextureLayout layout = plume::RenderTextureLayout::UNKNOWN;
+    bool is_depth = false;
+  };
+
+  struct ActiveTargetState {
+    ManagedTarget* rts[4]{};
+    rex::u32 rt_count = 0;
+    ManagedTarget* rt = nullptr;
+    ManagedTarget* ds = nullptr;
+    plume::RenderFramebuffer* fb = nullptr;
+    rex::u32 width = kOffscreenW;
+    rex::u32 height = kOffscreenH;
+    plume::RenderFormat rt_formats[4] = {
+        plume::RenderFormat::R8G8B8A8_UNORM, plume::RenderFormat::UNKNOWN,
+        plume::RenderFormat::UNKNOWN, plume::RenderFormat::UNKNOWN};
+    plume::RenderFormat ds_format = plume::RenderFormat::D32_FLOAT_S8_UINT;
+  };
+
+  struct RtKey {
+    rex::u32 edram_base = 0;
+    rex::u32 width = 0;
+    rex::u32 height = 0;
+    plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
+    bool is_depth = false;
+    bool operator==(const RtKey& o) const noexcept {
+      return edram_base == o.edram_base && width == o.width && height == o.height &&
+             format == o.format && is_depth == o.is_depth;
+    }
+  };
+  struct RtKeyHash {
+    size_t operator()(const RtKey& k) const noexcept {
+      return std::hash<rex::u64>{}((static_cast<rex::u64>(k.edram_base) << 44) ^
+                                   (static_cast<rex::u64>(k.width) << 28) ^
+                                   (static_cast<rex::u64>(k.height) << 12) ^
+                                   (static_cast<rex::u64>(k.format) << 1) ^
+                                   (k.is_depth ? 1ull : 0ull));
+    }
+  };
+
+  struct FbKey {
+    const plume::RenderTexture* color[4]{};
+    rex::u32 color_count = 0;
+    const plume::RenderTexture* depth = nullptr;
+    bool operator==(const FbKey& o) const noexcept {
+      if (color_count != o.color_count || depth != o.depth) {
+        return false;
+      }
+      for (rex::u32 i = 0; i < color_count; ++i) {
+        if (color[i] != o.color[i]) {
+          return false;
+        }
+      }
+      return true;
+    }
+  };
+  struct FbKeyHash {
+    size_t operator()(const FbKey& k) const noexcept {
+      rex::u64 h = reinterpret_cast<uintptr_t>(k.depth) ^ (static_cast<rex::u64>(k.color_count) << 56);
+      for (rex::u32 i = 0; i < k.color_count; ++i) {
+        h ^= reinterpret_cast<uintptr_t>(k.color[i]) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+      }
+      return static_cast<size_t>(h);
+    }
+  };
+
+  struct DevStreamState {
+    rex::u32 vb[16]{};
+    rex::u32 offset[16]{};
+  };
+
+  struct RecordedCbDraw {
+    NativeDrawParams params{};
+    std::vector<rex::u8> up_copy;
+    rex::u32 vdecl_va = 0;
+    rex::u32 ib_va = 0;
+    rex::u32 vs_va = 0;
+    rex::u32 ps_va = 0;
+    rex::u32 vb_va[16]{};
+    rex::u32 stride[16]{};
+    rex::u32 stream_off[16]{};
+    rex::u32 tex_va[16]{};
   };
 
   struct CachedTex2D {
@@ -130,10 +238,13 @@ class NativeRenderer {
     rex::u32 phys_key = 0;
     bool tiled = false;
     bool dynamic_linear = false;
+    bool gpu_resolved = false;
     plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
     plume::RenderTextureLayout layout = plume::RenderTextureLayout::UNKNOWN;
     rex::u64 fingerprint = 0;
     rex::u64 uploaded_gen = 0;
+    size_t hash_bytes = 0;
+    rex::u64 last_checked_swap = UINT64_MAX;
   };
 
   struct SamplerKey {
@@ -161,6 +272,49 @@ class NativeRenderer {
     const plume::RenderBuffer* buffer = nullptr;
   };
 
+  struct VbCacheKey {
+    rex::u32 guest_va = 0;
+    rex::u32 avail_bytes = 0;
+    rex::u32 out_stride = 0;
+    rex::u64 stream_vdecl_hash = 0;
+    bool operator==(const VbCacheKey& o) const noexcept {
+      return guest_va == o.guest_va && avail_bytes == o.avail_bytes &&
+             out_stride == o.out_stride && stream_vdecl_hash == o.stream_vdecl_hash;
+    }
+  };
+  struct VbCacheKeyHash {
+    size_t operator()(const VbCacheKey& k) const noexcept {
+      rex::u64 h = 0xCBF29CE484222325ull;
+      h = (h ^ ((static_cast<rex::u64>(k.guest_va) << 32) | k.avail_bytes)) * 0x100000001B3ull;
+      h = (h ^ ((static_cast<rex::u64>(k.out_stride) << 32) ^ k.stream_vdecl_hash)) *
+          0x100000001B3ull;
+      return static_cast<size_t>(h);
+    }
+  };
+  struct CachedVb {
+    std::unique_ptr<plume::RenderBuffer> buf;
+    rex::u32 bytes = 0;
+    rex::u32 out_stride = 0;
+    rex::u64 fingerprint = 0;
+    rex::u64 last_use_frame = 0;
+    rex::u32 mutation_count = 0;
+    bool is_dynamic = false;
+  };
+
+  struct PendingCpuReadback {
+    bool active = false;
+    std::unique_ptr<plume::RenderBuffer> buf;
+    rex::u64 buf_bytes = 0;
+    rex::u32 guest_va = 0;
+    rex::u32 width = 0;
+    rex::u32 height = 0;
+    rex::u32 pitch_texels = 0;
+    rex::u32 endian = 0;
+    bool tiled = false;
+    rex::u32 src_bpp = 0;
+    rex::u32 row_pitch = 0;
+  };
+
   bool CreatePipelineLayouts();
   bool CreateDummyResources();
   bool CreatePresentBlitPipeline();
@@ -168,6 +322,23 @@ class NativeRenderer {
   void InitSnapshotConfig();
   void WriteSnapshotPPM(rex::u64 swap_num);
   bool BeginGuestCmdLocked();
+  void OnDrawLocked(const NativeDrawParams& params, const RecordedCbDraw* rec, rex::u8* base);
+  void OnResolveLocked(rex::u32 dev_va, rex::u32 flags, rex::u32 src_rect_va, rex::u32 dst_tex_va,
+                       rex::u32 dst_pt_va, rex::u32 clear_color_va, float clear_z,
+                       rex::u32 clear_stencil, rex::u8* base);
+  void FlushMidFrameUploadRingLocked();
+  void CompleteCpuReadbackLocked(rex::u32 slot, rex::u8* base);
+  void EvictVbCacheIfNeededLocked(rex::u64 need_bytes);
+  ManagedTarget* GetOrCreateRtLocked(rex::u32 edram_base, rex::u32 w, rex::u32 h,
+                                     plume::RenderFormat fmt);
+  ManagedTarget* GetOrCreateDsLocked(rex::u32 edram_base, rex::u32 w, rex::u32 h);
+  plume::RenderFramebuffer* GetOrCreateFbLocked(ManagedTarget* const rts[4], rex::u32 rt_count,
+                                                ManagedTarget* ds);
+  ActiveTargetState ResolveTargetStateLocked(rex::u32 dev_va, rex::u8* base, bool depth_only);
+  void EnsureTargetBoundLocked(plume::RenderCommandList* cmd, const ActiveTargetState& tgt);
+  CachedTex2D* GetOrCreateResolvedTex2DLocked(rex::u32 dst_tex_va, rex::u32 phys_key,
+                                              rex::u32 width, rex::u32 height,
+                                              plume::RenderFormat fmt);
   void CopyOffscreenToPresentLocked();
   void SubmitGuestCmdLocked();
   void WaitFenceLocked(plume::RenderCommandFence* fence);
@@ -179,6 +350,8 @@ class NativeRenderer {
       const std::vector<plume::RenderInputElement>& elements,
       const std::vector<plume::RenderInputSlot>& slots);
   rex::u32 GetOrUploadTex2DLocked(rex::u32 tex_va, const rex::u32 fetch_words[6], rex::u8* base);
+  rex::u32 GetOrUploadTex3DLocked(rex::u32 tex_va, const rex::u32 fetch_words[6], rex::u8* base);
+  rex::u32 GetOrUploadTexCubeLocked(rex::u32 tex_va, const rex::u32 fetch_words[6], rex::u8* base);
   rex::u32 GetOrCreateSamplerLocked(const rex::u32 fetch_words[6]);
   void TransitionTextureLocked(plume::RenderCommandList* cmd, plume::RenderTexture* tex,
                                plume::RenderTextureLayout& cur, plume::RenderTextureLayout next);
@@ -228,10 +401,16 @@ class NativeRenderer {
   std::unique_ptr<plume::RenderTextureView> dummy_exact_cube_view_;
   std::unique_ptr<plume::RenderSampler> default_sampler_;
 
-  // Offscreen guest render targets (1280x720)
+  // Offscreen guest render targets (1280x720 primary + EDRAM multi-RT pool)
   std::unique_ptr<plume::RenderTexture> offscreen_color_;
   std::unique_ptr<plume::RenderTexture> offscreen_depth_;
   std::unique_ptr<plume::RenderFramebuffer> offscreen_fb_;
+  ManagedTarget primary_rt_;
+  ManagedTarget primary_ds_;
+  std::unordered_map<RtKey, std::unique_ptr<ManagedTarget>, RtKeyHash> rt_pool_;
+  std::unordered_map<RtKey, std::unique_ptr<ManagedTarget>, RtKeyHash> ds_pool_;
+  std::unordered_map<FbKey, std::unique_ptr<plume::RenderFramebuffer>, FbKeyHash> fb_pool_;
+  plume::RenderFramebuffer* bound_fb_ = nullptr;
   plume::RenderTextureLayout offscreen_color_layout_ = plume::RenderTextureLayout::UNKNOWN;
   plume::RenderTextureLayout offscreen_depth_layout_ = plume::RenderTextureLayout::UNKNOWN;
 
@@ -248,14 +427,25 @@ class NativeRenderer {
   std::string snapshot_dir_;
   std::unique_ptr<plume::RenderBuffer> readback_buf_;
 
-  // Resolved texture VA tracking (if game resolves offscreen RT and re-samples it)
+  // Resolved texture VA tracking (per physical page -> dedicated resolved Tex2D cache key)
+  std::unordered_map<rex::u32, rex::u64> resolved_tex_by_phys_;
   std::unordered_set<rex::u32> resolved_vas_;
   rex::u32 resolved_color_desc_index_ = 0;
 
-  // Per-frame guest recording command lists + upload rings
+  // Stream source byte-offset tracking, recorded D3D command buffers & predicated tiling bypass
+  std::unordered_map<rex::u32, DevStreamState> dev_streams_;
+  std::unordered_map<rex::u32, std::vector<RecordedCbDraw>> cmdbuf_recordings_;
+  bool in_tiling_ = false;
+  bool suppress_tiling_resolves_ = false;
+  rex::u32 tile_full_w_ = 0;
+  rex::u32 tile_full_h_ = 0;
+
+  // Per-frame guest recording command lists + upload rings + pipelined CPU readbacks
   std::unique_ptr<plume::RenderCommandList> guest_cmds_[kGuestSlots];
   std::unique_ptr<plume::RenderCommandFence> guest_fences_[kGuestSlots];
   std::unique_ptr<plume::RenderBuffer> upload_rings_[kGuestSlots];
+  PendingCpuReadback cpu_readbacks_[kGuestSlots];
+  rex::u8* guest_mem_base_ = nullptr;
   void* upload_ptrs_[kGuestSlots]{};
   rex::u64 upload_addrs_[kGuestSlots]{};
   bool guest_submitted_[kGuestSlots]{};
@@ -271,8 +461,14 @@ class NativeRenderer {
   std::unordered_map<PsoKey, std::unique_ptr<plume::RenderPipeline>, PsoKeyHash> pso_cache_;
   std::unordered_set<PsoKey, PsoKeyHash> failed_psos_;
   std::unordered_map<rex::u64, CachedTex2D> tex2d_cache_;
+  std::unordered_map<rex::u64, CachedTex2D> tex3d_cache_;
+  std::unordered_map<rex::u64, CachedTex2D> texcube_cache_;
   std::unordered_map<SamplerKey, CachedSampler, SamplerKeyHash> sampler_cache_;
+  std::unordered_map<VbCacheKey, CachedVb, VbCacheKeyHash> vb_cache_;
+  rex::u64 vb_cache_bytes_ = 0;
   rex::u32 next_tex2d_slot_ = 2;    // 0 = dummy, 1 = offscreen_color_ (for resolved RT sampling)
+  rex::u32 next_tex3d_slot_ = 1;    // 0 = dummy
+  rex::u32 next_texcube_slot_ = 1;  // 0 = dummy
   rex::u32 next_sampler_slot_ = 1;  // 0 = default_sampler_
 
   // Counters
@@ -288,6 +484,14 @@ class NativeRenderer {
   std::atomic<rex::u64> stat_textures_uploaded_{0};
   std::atomic<rex::u64> stat_dynamic_reuploads_{0};
   std::atomic<rex::u64> stat_dirty_reuploads_{0};
+  std::atomic<rex::u64> stat_cb_rec_{0};
+  std::atomic<rex::u64> stat_cb_rep_{0};
+  std::atomic<rex::u64> stat_rectlist_{0};
+  std::atomic<rex::u64> stat_vb_hits_{0};
+  std::atomic<rex::u64> stat_vb_misses_{0};
+  std::atomic<rex::u64> stat_ring_flushes_{0};
+  std::atomic<rex::u64> stat_skipped_ring_full_{0};
+  std::atomic<rex::u64> stat_cpu_readbacks_{0};
   std::atomic<rex::u64> stat_blits_{0};
 };
 

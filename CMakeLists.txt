@@ -30,6 +30,7 @@ set(NASCAR09_HOST_SOURCES
   src/gpu/graphics_hooks.cpp
   src/gpu/native/native_driver.cpp
   src/gpu/native/native_renderer.cpp
+  src/gpu/native/imgui_overlay.cpp
   src/gpu/native/d3d9_hooks.cpp
 )
 

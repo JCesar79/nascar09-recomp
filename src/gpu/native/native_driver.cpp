@@ -2,6 +2,7 @@
 
 #include "gpu/native/native_driver.h"
 #include "gpu/native/native_renderer.h"
+#include "gpu/native/imgui_overlay.h"
 
 #include <atomic>
 #include <chrono>
@@ -184,6 +185,11 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
       REXLOG_WARN("[NATIVE-GPU] NativeRenderer failed to initialize (falling back to clear)");
       renderer_.reset();
     }
+    overlay_ = std::make_unique<ImGuiOverlayRenderer>();
+    if (!overlay_->Initialize(device_.get(), backend_ == BackendKind::kVulkan, kFramesInFlight)) {
+      REXLOG_WARN("[NATIVE-GPU] ImGuiOverlayRenderer failed to initialize");
+      overlay_.reset();
+    }
     return {};
   }
 
@@ -350,8 +356,14 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
     return true;
   }
 
-  void RenderOverlays(ImDrawData&) override {
-    // ImGui overlay renderer bridge arrives in Stage 5B.
+  void RenderOverlays(ImDrawData& draw_data) override {
+    std::lock_guard lock(gpu_mutex_);
+    if (!overlay_ || !swapchain_ || swapchain_->isEmpty() ||
+        current_tex_idx_ >= swap_fbs_.size() || !swap_fbs_[current_tex_idx_]) {
+      return;
+    }
+    overlay_->Render(cmd_lists_[current_slot_].get(), swap_fbs_[current_tex_idx_].get(),
+                     current_slot_, swapchain_->getWidth(), swapchain_->getHeight(), draw_data);
   }
 
   void EndPresent() override {
@@ -447,6 +459,10 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
 
   void ReleasePlume() {
     WaitAllFrames();
+    if (overlay_) {
+      overlay_->Shutdown();
+      overlay_.reset();
+    }
     if (renderer_) {
       renderer_->Shutdown();
       renderer_.reset();
@@ -476,6 +492,7 @@ class NativeGraphicsDriver final : public rex::gpu::IXenosGraphicsDriver {
   std::unique_ptr<plume::RenderCommandQueue> queue_;
   std::unique_ptr<plume::RenderSwapChain> swapchain_;
   std::unique_ptr<NativeRenderer> renderer_;
+  std::unique_ptr<ImGuiOverlayRenderer> overlay_;
   std::vector<std::unique_ptr<plume::RenderFramebuffer>> swap_fbs_;
   std::unique_ptr<plume::RenderCommandList> cmd_lists_[kFramesInFlight];
   std::unique_ptr<plume::RenderCommandFence> fences_[kFramesInFlight];

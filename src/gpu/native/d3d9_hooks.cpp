@@ -149,14 +149,79 @@ rex::u64 ProbeShaderContainer(const char* label, rex::u32 ptr, rex::u8* base) {
   }
 
 N09_D3D9_COUNT_HOOK(sub_827C6048, g_cnt_create_device)  // Direct3D_CreateDevice
-N09_D3D9_COUNT_HOOK(sub_827D6B90, g_cnt_begin_tiling)   // BeginTiling
-N09_D3D9_COUNT_HOOK(sub_827D7028, g_cnt_end_tiling)     // EndTiling
-N09_D3D9_COUNT_HOOK(sub_827D3F38, g_cnt_begincb)        // BeginCommandBuffer
-N09_D3D9_COUNT_HOOK(sub_827D4710, g_cnt_runcb)          // RunCommandBuffer
 N09_D3D9_COUNT_HOOK(sub_827C9160, g_cnt_setrt)          // SetRenderTarget
 N09_D3D9_COUNT_HOOK(sub_827C94C8, g_cnt_setds)          // SetDepthStencilSurface
-N09_D3D9_COUNT_HOOK(sub_827C88B0, g_cnt_setss)          // SetStreamSource
 N09_D3D9_COUNT_HOOK(sub_827CF2E0, g_cnt_createvdecl)    // CreateVertexDeclaration
+
+// BeginTiling(dev, flags, count, pTileRects, pClearColor, f1=ClearZ, r9=ClearStencil)
+REX_HOOK_RAW(sub_827D6B90) {
+  if (!n09::gpu::IsNativeRendererActive()) [[likely]] {
+    REX_MUSTTAIL return __imp__sub_827D6B90(ctx, base);
+  }
+  g_saw_native.store(true, std::memory_order_relaxed);
+  g_cnt_begin_tiling.fetch_add(1, std::memory_order_relaxed);
+  if (auto* ren = n09::gpu::GetActiveNativeRenderer()) {
+    ren->OnBeginTiling(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, base);
+  }
+  __imp__sub_827D6B90(ctx, base);
+}
+
+// EndTiling(dev, ResolveFlags, pResolveRects, pDestTexture, pClearColor, f1=ClearZ, r9=ClearStencil, r10=pParams)
+REX_HOOK_RAW(sub_827D7028) {
+  if (!n09::gpu::IsNativeRendererActive()) [[likely]] {
+    REX_MUSTTAIL return __imp__sub_827D7028(ctx, base);
+  }
+  g_saw_native.store(true, std::memory_order_relaxed);
+  g_cnt_end_tiling.fetch_add(1, std::memory_order_relaxed);
+  auto* ren = n09::gpu::GetActiveNativeRenderer();
+  if (ren) {
+    ren->OnEndTilingBegin(ctx.r3.u32, ctx.r4.u32, ctx.r6.u32, ctx.r7.u32,
+                          static_cast<float>(ctx.f1.f64), ctx.r9.u32, base);
+  }
+  __imp__sub_827D7028(ctx, base);
+  if (ren) {
+    ren->OnEndTilingEnd();
+  }
+}
+
+// BeginCommandBuffer(dev, cmdBuf)
+REX_HOOK_RAW(sub_827D3F38) {
+  if (!n09::gpu::IsNativeRendererActive()) [[likely]] {
+    REX_MUSTTAIL return __imp__sub_827D3F38(ctx, base);
+  }
+  g_saw_native.store(true, std::memory_order_relaxed);
+  g_cnt_begincb.fetch_add(1, std::memory_order_relaxed);
+  if (auto* ren = n09::gpu::GetActiveNativeRenderer()) {
+    ren->OnBeginCommandBuffer(ctx.r3.u32, ctx.r4.u32);
+  }
+  __imp__sub_827D3F38(ctx, base);
+}
+
+// RunCommandBuffer(dev, cmdBuf, flags)
+REX_HOOK_RAW(sub_827D4710) {
+  if (!n09::gpu::IsNativeRendererActive()) [[likely]] {
+    REX_MUSTTAIL return __imp__sub_827D4710(ctx, base);
+  }
+  g_saw_native.store(true, std::memory_order_relaxed);
+  g_cnt_runcb.fetch_add(1, std::memory_order_relaxed);
+  if (auto* ren = n09::gpu::GetActiveNativeRenderer()) {
+    ren->OnRunCommandBuffer(ctx.r3.u32, ctx.r4.u32, base);
+  }
+  __imp__sub_827D4710(ctx, base);
+}
+
+// SetStreamSource(dev, stream, pVB, offsetInBytes, stride)
+REX_HOOK_RAW(sub_827C88B0) {
+  if (!n09::gpu::IsNativeRendererActive()) [[likely]] {
+    REX_MUSTTAIL return __imp__sub_827C88B0(ctx, base);
+  }
+  g_saw_native.store(true, std::memory_order_relaxed);
+  g_cnt_setss.fetch_add(1, std::memory_order_relaxed);
+  if (auto* ren = n09::gpu::GetActiveNativeRenderer()) {
+    ren->OnSetStreamSource(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32);
+  }
+  __imp__sub_827C88B0(ctx, base);
+}
 
 // Shader creation hooks (probe containers & register object VA -> hash mapping)
 REX_HOOK_RAW(sub_827C40A8) {
@@ -333,7 +398,7 @@ REX_HOOK_RAW(sub_827D0F18) {
   g_in_draw_up = false;
 }
 
-// Resolve
+// Resolve(dev, flags, pSourceRect, pDestTexture, pDestPoint, ..., r10=pClearColor, f1=clearZ, *(r1+92)=clearStencil)
 REX_HOOK_RAW(sub_827C4CA8) {
   if (!n09::gpu::IsNativeRendererActive()) [[likely]] {
     REX_MUSTTAIL return __imp__sub_827C4CA8(ctx, base);
@@ -341,7 +406,12 @@ REX_HOOK_RAW(sub_827C4CA8) {
   g_saw_native.store(true, std::memory_order_relaxed);
   g_cnt_resolve.fetch_add(1, std::memory_order_relaxed);
   if (auto* ren = n09::gpu::GetActiveNativeRenderer()) {
-    ren->OnResolve(ctx.r3.u32, ctx.r4.u32, ctx.r6.u32, base);
+    const rex::u32 clear_color_va = ctx.r10.u32;
+    const float clear_z = static_cast<float>(ctx.f1.f64);
+    const rex::u32 clear_stencil =
+        IsValidGuestPtr(ctx.r1.u32 + 92u) ? REX_LOAD_U32(ctx.r1.u32 + 92u) : 0u;
+    ren->OnResolve(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, clear_color_va,
+                   clear_z, clear_stencil, base);
   }
   __imp__sub_827C4CA8(ctx, base);
 }

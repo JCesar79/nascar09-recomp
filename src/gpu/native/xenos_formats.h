@@ -18,10 +18,14 @@ struct XenosDeclElement {
 struct DecodedVertexFormat {
     plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
     uint32_t byte_size = 0;
-    uint32_t swap_unit = 4;  // 1, 2, or 4 bytes per element swap
+    uint32_t swap_unit = 4;     // 1, 2, or 4 bytes per element swap
     bool is_r11g11b10 = false;
     bool known = false;
-    uint8_t packed_repack = 0;  // 0=none, 1=DEC3N(s10/10/10)->s11/11/10, 2=UDEC3N->s11/11/10, 3=DHEN3N(s10/11/11)->s11/11/10
+    // Software unpack to float4/float2 for formats D3D12/Vulkan cannot fetch as float directly
+    // (all ReXGlue shadergen vertex inputs have integer=false -> float4):
+    // 0=none, 1=UBYTE4, 2=BYTE4, 3=SHORT2, 4=SHORT4, 5=DEC3N(s10/10/10),
+    // 6=UDEC3(u10/10/10), 7=HEND3N(s10/11/11), 8=DHEN3N(s11/11/10)
+    uint8_t unpack_kind = 0;
 };
 
 struct DecodedTexFormat {
@@ -97,56 +101,58 @@ inline uint32_t UsageLocation(uint8_t usage, uint8_t usage_index) {
     }
 }
 
-inline DecodedVertexFormat DecodeDeclType(uint32_t decl_type, uint8_t usage) {
-    const bool u4 = IsUint4Usage(usage);
+inline DecodedVertexFormat DecodeDeclType(uint32_t decl_type, uint8_t /*usage*/) {
+    // ReXGlue shadergen declares every vertex input as float4 (integer = false).
+    // Never emit integer RenderFormats (*_UINT / *_SINT); unpack non-convertible formats in software.
     const uint32_t gpu_fmt = decl_type & 0x3Fu;
     const bool is_signed = (decl_type & 0x00200000u) != 0u;
 
     // Exact XDK D3DDECLTYPE constants
     switch (decl_type) {
         case 0x002C83A4u:  // D3DDECLTYPE_FLOAT1
-            return {u4 ? plume::RenderFormat::R32_UINT : plume::RenderFormat::R32_FLOAT, 4, 4, false, true};
+            return {plume::RenderFormat::R32_FLOAT, 4, 4, false, true, 0};
         case 0x002C23A5u:  // D3DDECLTYPE_FLOAT2
-            return {u4 ? plume::RenderFormat::R32G32_UINT : plume::RenderFormat::R32G32_FLOAT, 8, 4, false, true};
+            return {plume::RenderFormat::R32G32_FLOAT, 8, 4, false, true, 0};
         case 0x002A23B9u:  // D3DDECLTYPE_FLOAT3
-            return {u4 ? plume::RenderFormat::R32G32B32_UINT : plume::RenderFormat::R32G32B32_FLOAT, 12, 4, false, true};
+            return {plume::RenderFormat::R32G32B32_FLOAT, 12, 4, false, true, 0};
         case 0x002A21BAu:  // D3DDECLTYPE_FLOAT4
         case 0x001A23A6u:  // D3DDECLTYPE_FLOAT4 (XDK alternate encoding)
-            return {u4 ? plume::RenderFormat::R32G32B32A32_UINT : plume::RenderFormat::R32G32B32A32_FLOAT, 16, 4, false, true};
+            return {plume::RenderFormat::R32G32B32A32_FLOAT, 16, 4, false, true, 0};
         case 0x00182886u:  // D3DDECLTYPE_D3DCOLOR
-            return {plume::RenderFormat::B8G8R8A8_UNORM, 4, 4, false, true};
-        case 0x001A2286u:  // D3DDECLTYPE_UBYTE4
-            return {u4 ? plume::RenderFormat::R8G8B8A8_UINT : plume::RenderFormat::R8G8B8A8_UNORM, 4, 4, false, true};
+            return {plume::RenderFormat::B8G8R8A8_UNORM, 4, 4, false, true, 0};
+        case 0x001A2286u:  // D3DDECLTYPE_UBYTE4 -> unpack u8[4] to float4
+            return {plume::RenderFormat::R8G8B8A8_UNORM, 4, 4, false, true, 1};
         case 0x001A2086u:  // D3DDECLTYPE_UBYTE4N
-            return {plume::RenderFormat::R8G8B8A8_UNORM, 4, 4, false, true};
-        case 0x002A2286u:  // D3DDECLTYPE_BYTE4
-            return {u4 ? plume::RenderFormat::R8G8B8A8_SINT : plume::RenderFormat::R8G8B8A8_SNORM, 4, 4, false, true};
+            return {plume::RenderFormat::R8G8B8A8_UNORM, 4, 4, false, true, 0};
+        case 0x002A2286u:  // D3DDECLTYPE_BYTE4 -> unpack s8[4] to float4
+            return {plume::RenderFormat::R8G8B8A8_SNORM, 4, 4, false, true, 2};
         case 0x002A2086u:  // D3DDECLTYPE_BYTE4N
-            return {plume::RenderFormat::R8G8B8A8_SNORM, 4, 4, false, true};
-        case 0x002C2359u:  // D3DDECLTYPE_SHORT2
-            return {plume::RenderFormat::R16G16_SINT, 4, 2, false, true};
+            return {plume::RenderFormat::R8G8B8A8_SNORM, 4, 4, false, true, 0};
+        case 0x002C2359u:  // D3DDECLTYPE_SHORT2 -> unpack s16[2] to float2
+            return {plume::RenderFormat::R16G16_SNORM, 4, 2, false, true, 3};
         case 0x002C2159u:  // D3DDECLTYPE_SHORT2N
-            return {plume::RenderFormat::R16G16_SNORM, 4, 2, false, true};
+            return {plume::RenderFormat::R16G16_SNORM, 4, 2, false, true, 0};
         case 0x002C235Au:  // D3DDECLTYPE_SHORT4 (fallback)
-        case 0x002A235Au:  // D3DDECLTYPE_SHORT4
-            return {plume::RenderFormat::R16G16B16A16_SINT, 8, 2, false, true};
+        case 0x002A235Au:  // D3DDECLTYPE_SHORT4 -> unpack s16[4] to float4
+            return {plume::RenderFormat::R16G16B16A16_SNORM, 8, 2, false, true, 4};
         case 0x002A215Au:  // D3DDECLTYPE_SHORT4N
-            return {plume::RenderFormat::R16G16B16A16_SNORM, 8, 2, false, true};
+            return {plume::RenderFormat::R16G16B16A16_SNORM, 8, 2, false, true, 0};
         case 0x001C2159u:  // D3DDECLTYPE_USHORT2N
-            return {plume::RenderFormat::R16G16_UNORM, 4, 2, false, true};
+            return {plume::RenderFormat::R16G16_UNORM, 4, 2, false, true, 0};
         case 0x001A215Au:  // D3DDECLTYPE_USHORT4N
-            return {plume::RenderFormat::R16G16B16A16_UNORM, 8, 2, false, true};
+            return {plume::RenderFormat::R16G16B16A16_UNORM, 8, 2, false, true, 0};
         case 0x002C235Fu:  // D3DDECLTYPE_FLOAT16_2
-            return {plume::RenderFormat::R16G16_FLOAT, 4, 2, false, true};
+            return {plume::RenderFormat::R16G16_FLOAT, 4, 2, false, true, 0};
         case 0x002A2160u:  // D3DDECLTYPE_FLOAT16_4
-            return {plume::RenderFormat::R16G16B16A16_FLOAT, 8, 2, false, true};
+            return {plume::RenderFormat::R16G16B16A16_FLOAT, 8, 2, false, true, 0};
         case 0x002A2157u:  // D3DDECLTYPE_HEND3N (11_11_10)
         case 0x002A2197u:  // D3DDECLTYPE_HEN3N
-            return {plume::RenderFormat::R32_UINT, 4, 4, true, true};
+            return {plume::RenderFormat::R32G32B32A32_FLOAT, 4, 4, true, true, 8};
         case 0x002A2187u:  // D3DDECLTYPE_DEC3N (signed k_2_10_10_10)
         case 0x002A2196u:  // D3DDECLTYPE_DEC3N (signed k_2_10_10_10)
         case 0x002A2396u:  // D3DDECLTYPE_UDEC3 (unsigned k_2_10_10_10)
-            return {plume::RenderFormat::R32_UINT, 4, 4, true, true, static_cast<uint8_t>(is_signed ? 1u : 2u)};
+            return {plume::RenderFormat::R32G32B32A32_FLOAT, 4, 4, true, true,
+                    static_cast<uint8_t>(is_signed ? 5u : 6u)};
         default:
             break;
     }
@@ -154,39 +160,71 @@ inline DecodedVertexFormat DecodeDeclType(uint32_t decl_type, uint8_t usage) {
     // Fallback by low 6-bit GPUVERTEXFORMAT
     switch (gpu_fmt) {
         case 0x06u:  // FMT_8_8_8_8
-            return {u4 ? plume::RenderFormat::R8G8B8A8_UINT : plume::RenderFormat::R8G8B8A8_UNORM, 4, 4, false, true};
+            return {plume::RenderFormat::R8G8B8A8_UNORM, 4, 4, false, true, 0};
         case 0x07u:  // FMT_2_10_10_10
-            return {plume::RenderFormat::R32_UINT, 4, 4, true, true, static_cast<uint8_t>(is_signed ? 1u : 2u)};
-        case 0x10u:  // FMT_10_11_11 (11-bit X, 11-bit Y, 10-bit Z — native tfetchR11G11B10 layout)
-            return {plume::RenderFormat::R32_UINT, 4, 4, true, true, 0u};
+            return {plume::RenderFormat::R32G32B32A32_FLOAT, 4, 4, true, true,
+                    static_cast<uint8_t>(is_signed ? 5u : 6u)};
+        case 0x10u:  // FMT_10_11_11 (11-bit X, 11-bit Y, 10-bit Z)
+        case 0x15u:
+        case 0x17u:
+            return {plume::RenderFormat::R32G32B32A32_FLOAT, 4, 4, true, true, 8};
         case 0x11u:  // FMT_11_11_10 (10-bit X, 11-bit Y, 11-bit Z)
-            return {plume::RenderFormat::R32_UINT, 4, 4, true, true, 3u};
-        case 0x15u:  // FMT_10_11_11 (alt)
-        case 0x16u:  // FMT_11_11_10 (alt)
-        case 0x17u:  // FMT_10_11_11_AS_...
-            return {plume::RenderFormat::R32_UINT, 4, 4, true, true, 0u};
+        case 0x16u:
+            return {plume::RenderFormat::R32G32B32A32_FLOAT, 4, 4, true, true, 7};
         case 0x19u:  // FMT_16_16
-            return {plume::RenderFormat::R16G16_SNORM, 4, 2, false, true};
+            return {plume::RenderFormat::R16G16_SNORM, 4, 2, false, true, 0};
         case 0x1Au:  // FMT_16_16_16_16
-            return {plume::RenderFormat::R16G16B16A16_SNORM, 8, 2, false, true};
+            return {plume::RenderFormat::R16G16B16A16_SNORM, 8, 2, false, true, 0};
         case 0x1Fu:  // FMT_16_16_FLOAT
-            return {plume::RenderFormat::R16G16_FLOAT, 4, 2, false, true};
+            return {plume::RenderFormat::R16G16_FLOAT, 4, 2, false, true, 0};
         case 0x20u:  // FMT_16_16_16_16_FLOAT
-            return {plume::RenderFormat::R16G16B16A16_FLOAT, 8, 2, false, true};
+            return {plume::RenderFormat::R16G16B16A16_FLOAT, 8, 2, false, true, 0};
         case 0x22u:  // FMT_32 (FLOAT1)
-            return {u4 ? plume::RenderFormat::R32_UINT : plume::RenderFormat::R32_FLOAT, 4, 4, false, true};
+            return {plume::RenderFormat::R32_FLOAT, 4, 4, false, true, 0};
         case 0x23u:  // FMT_32_32 (FLOAT2)
-            return {u4 ? plume::RenderFormat::R32G32_UINT : plume::RenderFormat::R32G32_FLOAT, 8, 4, false, true};
+            return {plume::RenderFormat::R32G32_FLOAT, 8, 4, false, true, 0};
         case 0x24u:  // FMT_32_32_32_FLOAT (FLOAT3)
-            return {u4 ? plume::RenderFormat::R32G32B32_UINT : plume::RenderFormat::R32G32B32_FLOAT, 12, 4, false, true};
-        case 0x25u:  // FMT_32_32_32_32 (FLOAT4)
-            return {u4 ? plume::RenderFormat::R32G32B32A32_UINT : plume::RenderFormat::R32G32B32A32_FLOAT, 16, 4, false, true};
         case 0x39u:  // FMT_32_32_32_FLOAT (alt encoding 0x2A23B9 & 0x3F = 0x39)
-            return {u4 ? plume::RenderFormat::R32G32B32_UINT : plume::RenderFormat::R32G32B32_FLOAT, 12, 4, false, true};
+            return {plume::RenderFormat::R32G32B32_FLOAT, 12, 4, false, true, 0};
+        case 0x25u:  // FMT_32_32_32_32 (FLOAT4)
         case 0x3Au:  // FMT_32_32_32_32_FLOAT (alt encoding 0x2A21BA & 0x3F = 0x3A)
-            return {u4 ? plume::RenderFormat::R32G32B32A32_UINT : plume::RenderFormat::R32G32B32A32_FLOAT, 16, 4, false, true};
+            return {plume::RenderFormat::R32G32B32A32_FLOAT, 16, 4, false, true, 0};
         default:
-            return {plume::RenderFormat::R32G32B32A32_FLOAT, 16, 4, false, false};
+            return {plume::RenderFormat::R32G32B32A32_FLOAT, 16, 4, false, false, 0};
+    }
+}
+
+inline plume::RenderFormat UnpackedVertexFormat(const DecodedVertexFormat& df) {
+    switch (df.unpack_kind) {
+        case 1:
+        case 2:
+        case 4:
+        case 5:
+        case 6:
+        case 7:
+        case 8:
+            return plume::RenderFormat::R32G32B32A32_FLOAT;
+        case 3:
+            return plume::RenderFormat::R32G32_FLOAT;
+        default:
+            return df.format;
+    }
+}
+
+inline uint32_t UnpackedVertexByteSize(const DecodedVertexFormat& df) {
+    switch (df.unpack_kind) {
+        case 1:
+        case 2:
+        case 4:
+        case 5:
+        case 6:
+        case 7:
+        case 8:
+            return 16u;
+        case 3:
+            return 8u;
+        default:
+            return df.byte_size;
     }
 }
 
