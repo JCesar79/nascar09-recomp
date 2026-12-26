@@ -49,7 +49,7 @@ class N09Settings : public rex::SettingOwner {
   REX_SETTING(bool, hdr_lum_stabilize, true,
               "Stabilize native HDR luminance readback (fixes readback_resolve=fast flicker)");
   REX_SETTING(bool, targeted_hdr_readback, true,
-              "Restrict Xenos resolve readback to the HDR luminance texture only (zero-stall async)");
+              "Restrict Xenos resolve readback to the HDR luminance texture only (targeted luminance-only)");
 
   void BindAtomics(std::vector<rex::ScopeGuard>& guards) {
     guards.push_back(native_crt_math.Bind([](const bool& v) {

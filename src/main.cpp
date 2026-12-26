@@ -25,7 +25,7 @@ class Nascar09App : public rex::app::TitleApp {
     auto res = TitleApp::OnConfigure(settings);
     if (!res) return res;
     (void)settings.SetText(rex::SettingLayer::kTitle, "gpu.d3d12.render_target_path", "rtv");
-    (void)settings.SetText(rex::SettingLayer::kTitle, "gpu.xenos.readback_resolve", "fast");
+    (void)settings.SetText(rex::SettingLayer::kTitle, "gpu.xenos.readback_resolve", "full");
     (void)settings.SetText(rex::SettingLayer::kTitle, "gpu.xenos.readback_resolve_format", "36");
     return {};
   }

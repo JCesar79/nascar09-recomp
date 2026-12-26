@@ -3,10 +3,13 @@
 #include "generated/default/nascar09_funcs.h"
 #include "n09_settings.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <mutex>
+
+#include <rex/logging/log_category.h>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -306,6 +309,10 @@ REX_HOOK_RAW(sub_82564D78) {
   for (i32 i = 0; i < count; ++i) {
     const u32 entry = REX_LOAD_U32(entries_addr + static_cast<u32>(i) * 4u);
     if (!entry) continue;
+    // Skip entries that are currently being torn down or already released.
+    if (REX_LOAD_U32(entry + 0u) == 0u || static_cast<i32>(REX_LOAD_U32(entry + 8u)) <= 0) {
+      continue;
+    }
     const u32 ename = REX_LOAD_U32(entry + 4u);
     if (!ename) continue;
     if (std::strcmp(reinterpret_cast<const char*>(REX_RAW_ADDR(ename)), target_str) == 0) {
@@ -314,6 +321,128 @@ REX_HOOK_RAW(sub_82564D78) {
     }
   }
   ctx.r3.u64 = 0;
+}
+
+REX_HOOK_RAW(sub_8256B0B8) {
+  // Serialize ResourceTable destruction against sub_82568FA8 / sub_82564D78 lookups on OnLoad.
+  std::lock_guard<std::recursive_mutex> lock(g_res_table_mutex);
+  __imp__sub_8256B0B8(ctx, base);
+}
+
+// ============================================================================
+// Chunk Loader Null-Vtable Guard (prevents OnLoad crash returning to main menu)
+// Mirrors sub_82588068 (nascar09_recomp.143.cpp) and guards against zombie
+// sub-resource pointers whose vtable was zeroed during concurrent teardown.
+// ============================================================================
+
+REX_HOOK_RAW(sub_82588068) {
+  const u32 self = ctx.r3.u32;
+  const u32 stream = ctx.r4.u32;
+  if (!self || !stream || static_cast<i32>(REX_LOAD_U32(stream + 4u)) > 0) {
+    ctx.r3.s64 = 0;
+    return;
+  }
+
+  const u32 saved_r1 = ctx.r1.u32;
+  const u64 saved_lr = ctx.lr;
+  const u64 saved_r27 = ctx.r27.u64;
+  const u64 saved_r28 = ctx.r28.u64;
+  const u64 saved_r29 = ctx.r29.u64;
+  const u64 saved_r30 = ctx.r30.u64;
+  const u64 saved_r31 = ctx.r31.u64;
+
+  const u32 frame_r1 = saved_r1 - 128u;
+  REX_STACK_STORE_U32(frame_r1, saved_r1);
+  ctx.r1.u32 = frame_r1;
+
+  // Call stream->vtable[40](stream, &count)
+  REX_STACK_STORE_U32(frame_r1 + 80u, 0u);
+  const u32 stream_vtbl = REX_LOAD_U32(stream + 0u);
+  const u32 read_i32_fn = stream_vtbl ? REX_LOAD_U32(stream_vtbl + 40u) : 0u;
+  if (!read_i32_fn) {
+    ctx.r1.u32 = saved_r1;
+    ctx.lr = saved_lr;
+    ctx.r27.u64 = saved_r27;
+    ctx.r28.u64 = saved_r28;
+    ctx.r29.u64 = saved_r29;
+    ctx.r30.u64 = saved_r30;
+    ctx.r31.u64 = saved_r31;
+    ctx.r3.s64 = 0;
+    return;
+  }
+  ctx.r3.u64 = stream;
+  ctx.r4.u64 = frame_r1 + 80u;
+  ctx.ctr.u64 = read_i32_fn;
+  REX_CALL_INDIRECT_FUNC(read_i32_fn);
+
+  const u32 list = self + 120u;
+  i32 count = static_cast<i32>(REX_STACK_LOAD_U32(frame_r1 + 80u));
+  const i32 cap = static_cast<i32>(REX_LOAD_U32(list + 12u));
+  if (count > cap) {
+    const i32 cur_len = static_cast<i32>(REX_LOAD_U32(list + 8u));
+    ctx.r3.u64 = list;
+    ctx.r4.u64 = static_cast<u32>(count - cur_len);
+    ctx.r5.s64 = 1;
+    sub_825840B8(ctx, base);
+    count = static_cast<i32>(REX_STACK_LOAD_U32(frame_r1 + 80u));
+  }
+
+  for (i32 i = 0; i < count; ++i) {
+    const u32 self_vtbl = REX_LOAD_U32(self + 0u);
+    const u32 factory_fn = self_vtbl ? REX_LOAD_U32(self_vtbl + 92u) : 0u;
+    if (!factory_fn) {
+      break;
+    }
+    ctx.r3.u64 = self;
+    ctx.r4.u64 = stream;
+    ctx.ctr.u64 = factory_fn;
+    REX_CALL_INDIRECT_FUNC(factory_fn);
+
+    u32 obj = ctx.r3.u32;
+    if (obj != 0u) {
+      const u32 obj_vtbl = REX_LOAD_U32(obj + 0u);
+      if (obj_vtbl == 0u) {
+        static std::atomic<u32> s_warn_count{0};
+        if (s_warn_count.fetch_add(1, std::memory_order_relaxed) < 16u) {
+          REXLOG_WARN("[N09] sub_82588068 skipped zombie resource obj=0x{:08X} with null vtable",
+                      obj);
+        }
+        obj = 0u;
+      } else {
+        const u32 addref_fn = REX_LOAD_U32(obj_vtbl + 12u);
+        if (addref_fn) {
+          ctx.r3.u64 = obj;
+          ctx.ctr.u64 = addref_fn;
+          REX_CALL_INDIRECT_FUNC(addref_fn);
+        }
+      }
+    }
+
+    REX_STACK_STORE_U32(frame_r1 + 84u, obj);
+    ctx.r3.u64 = list;
+    ctx.r4.u64 = frame_r1 + 84u;
+    sub_825876C8(ctx, base);
+
+    if (obj != 0u) {
+      const u32 obj_vtbl = REX_LOAD_U32(obj + 0u);
+      const u32 release_fn = obj_vtbl ? REX_LOAD_U32(obj_vtbl + 16u) : 0u;
+      if (release_fn) {
+        ctx.r3.u64 = obj;
+        ctx.ctr.u64 = release_fn;
+        REX_CALL_INDIRECT_FUNC(release_fn);
+      }
+    }
+    count = static_cast<i32>(REX_STACK_LOAD_U32(frame_r1 + 80u));
+  }
+
+  ctx.r1.u32 = saved_r1;
+  ctx.lr = saved_lr;
+  ctx.r27.u64 = saved_r27;
+  ctx.r28.u64 = saved_r28;
+  ctx.r29.u64 = saved_r29;
+  ctx.r30.u64 = saved_r30;
+  ctx.r31.u64 = saved_r31;
+  ctx.r3.s64 = 1;
 }
 
 // ============================================================================
