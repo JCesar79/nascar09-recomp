@@ -1,0 +1,70 @@
+﻿diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+index bbc7f56..18ea158 100644
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -2755,6 +2755,21 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
+     return true;
+   }
+ 
++  {
++    const XenosSettings& xenos_settings = GetXenosSettings();
++    const u32 filter_addr = xenos_settings.readback_resolve_address.Get() & 0x1FFFFFFFu;
++    if (filter_addr != 0 && (written_address & 0x1FFFFFFFu) != filter_addr) {
++      return true;
++    }
++    const i32 filter_fmt = xenos_settings.readback_resolve_format.Get();
++    if (filter_fmt >= 0) {
++      const auto copy_dest_info = register_file_->Get<xenos::reg::RB_COPY_DEST_INFO>();
++      if (static_cast<i32>(copy_dest_info.copy_dest_format) != filter_fmt) {
++        return true;
++      }
++    }
++  }
++
+   if (!GetPhysicalForWrite(physical_memory_, written_address, written_length)) {
+     return true;
+   }
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 4b9aaf2..0f680bc 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -3947,6 +3947,21 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+     return true;
+   }
+ 
++  {
++    const XenosSettings& xenos_settings = GetXenosSettings();
++    const u32 filter_addr = xenos_settings.readback_resolve_address.Get() & 0x1FFFFFFFu;
++    if (filter_addr != 0 && (written_address & 0x1FFFFFFFu) != filter_addr) {
++      return true;
++    }
++    const i32 filter_fmt = xenos_settings.readback_resolve_format.Get();
++    if (filter_fmt >= 0) {
++      const auto copy_dest_info = register_file_->Get<xenos::reg::RB_COPY_DEST_INFO>();
++      if (static_cast<i32>(copy_dest_info.copy_dest_format) != filter_fmt) {
++        return true;
++      }
++    }
++  }
++
+   if (!GetPhysicalForWrite(physical_memory_, written_address, written_length)) {
+     return true;
+   }
+diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
+index a949d86..84f71a0 100644
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -33,6 +33,13 @@ class XenosSettings : public SettingOwner {
+   REX_SETTING(std::string, readback_resolve, "none",
+               "Controls CPU readback of render to texture resolve results",
+               Allowed("none", "fast", "some", "full"));
++  REX_SETTING(u32, readback_resolve_address, 0,
++              "When non-zero, only perform resolve readback for resolves targeting this "
++              "guest physical address (masked to 0x1FFFFFFF)");
++  REX_SETTING(i32, readback_resolve_format, -1,
++              "When >= 0, only perform resolve readback when RB_COPY_DEST_INFO "
++              "copy_dest_format equals this Xenos ColorFormat value (e.g. 36 for k_32_FLOAT)",
++              Range{-1, 63});
+   REX_SETTING(bool, readback_memexport, true,
+               "Enable CPU readback of shader memexport writes. Keeps guest memory coherent and "
+               "adds GPU and CPU sync cost");

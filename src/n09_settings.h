@@ -20,6 +20,7 @@ inline std::atomic<bool> g_smart_frame_wait{true};
 inline std::atomic<bool> g_native_threading{true};
 inline std::atomic<bool> g_native_job_sync{true};
 inline std::atomic<bool> g_hdr_lum_stabilize{true};
+inline std::atomic<bool> g_targeted_hdr_readback{true};
 
 // Shutdown/unload diagnostics implemented by each subsystem hook TU.
 void LogIoStats();
@@ -47,6 +48,8 @@ class N09Settings : public rex::SettingOwner {
               "Use Win32 WaitOnAddress for Job Manager worker threads", rex::kLockedInGame);
   REX_SETTING(bool, hdr_lum_stabilize, true,
               "Stabilize native HDR luminance readback (fixes readback_resolve=fast flicker)");
+  REX_SETTING(bool, targeted_hdr_readback, true,
+              "Restrict Xenos resolve readback to the HDR luminance texture only (zero-stall async)");
 
   void BindAtomics(std::vector<rex::ScopeGuard>& guards) {
     guards.push_back(native_crt_math.Bind([](const bool& v) {
@@ -75,6 +78,9 @@ class N09Settings : public rex::SettingOwner {
     }));
     guards.push_back(hdr_lum_stabilize.Bind([](const bool& v) {
       g_hdr_lum_stabilize.store(v, std::memory_order_relaxed);
+    }));
+    guards.push_back(targeted_hdr_readback.Bind([](const bool& v) {
+      g_targeted_hdr_readback.store(v, std::memory_order_relaxed);
     }));
   }
 };

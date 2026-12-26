@@ -11,6 +11,9 @@
 #include <mutex>
 
 #include <rex/logging/log_category.h>
+#include <rex/settings_registry.h>
+
+#include <string>
 
 namespace {
 
@@ -28,6 +31,8 @@ u32 g_anomaly_logs = 0;
 bool g_has_valid = false;
 float g_hist[3] = {0.0f, 0.0f, 0.0f};
 float g_last_out = 0.0f;
+std::atomic<u32> g_bound_lum_phys{0};
+std::atomic<bool> g_bound_lum_warned{false};
 
 inline float Median3(float a, float b, float c) noexcept {
   if (a > b) std::swap(a, b);
@@ -47,6 +52,22 @@ REX_HOOK_RAW(sub_825BDD50) {
   const u32 idx_tbl = ctx.r4.u32;
   if (!lum_buf || !idx_tbl) {
     return;
+  }
+
+  if (n09::g_targeted_hdr_readback.load(std::memory_order_relaxed)) {
+    const u32 phys = lum_buf & 0x1FFFFFFFu;
+    if (phys != 0 && phys != g_bound_lum_phys.load(std::memory_order_relaxed)) {
+      g_bound_lum_phys.store(phys, std::memory_order_relaxed);
+      auto res = REX_SETTINGS().SetText("gpu.xenos.readback_resolve_address", std::to_string(phys));
+      if (res) {
+        REXLOG_INFO("[HDR] Bound targeted resolve readback address=0x{:08X} (va=0x{:08X})", phys,
+                    lum_buf);
+      } else if (!g_bound_lum_warned.exchange(true, std::memory_order_relaxed)) {
+        REXLOG_WARN(
+            "[HDR] Failed to set gpu.xenos.readback_resolve_address (unpatched SDK?): {}",
+            res.error().GetDescription());
+      }
+    }
   }
 
   double sum = 0.0;
