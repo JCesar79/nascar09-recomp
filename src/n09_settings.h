@@ -135,6 +135,12 @@ inline std::atomic<f32> g_brake_damping{-1.0f};
 inline std::atomic<f32> g_vibration_scale{-1.0f};
 inline std::atomic<bool> g_force_wheel_mode{false};
 
+// Profile name & custom avatar accessors (thread-safe; avoids changing internal save folder).
+void SetProfileName(std::string name);
+std::string GetProfileName();
+void SetProfileAvatar(std::string path);
+std::string GetProfileAvatar();
+
 // Clean host shutdown hook wired from Nascar09App::OnTitleLaunch.
 void SetQuitCallback(std::function<void()> cb);
 void RequestCleanQuit();
@@ -146,6 +152,7 @@ void LogAudioDspStats();
 void LogThreadingStats();
 void LogGraphicsStats();
 void LogInputStats();
+void LogProfileStats();
 
 class N09Settings : public rex::SettingOwner {
  public:
@@ -234,6 +241,10 @@ class N09Settings : public rex::SettingOwner {
               rex::Range{-1.0, 2.0});
   REX_SETTING(bool, force_wheel_mode, false,
               "Force XINPUT_DEVSUBTYPE_WHEEL (0x02) regardless of input_preset");
+  REX_SETTING(std::string, profile_name, "",
+              "Custom in-game driver / Xbox Live gamertag (max 15 ASCII chars; empty = default 'User')");
+  REX_SETTING(std::string, profile_avatar, "",
+              "Path to custom PNG/JPG/BMP gamerpic avatar image (center-cropped to 64x64; empty = default)");
 
   void BindAtomics(std::vector<rex::ScopeGuard>& guards) {
     guards.push_back(native_crt_math.Bind([](const bool& v) {
@@ -342,6 +353,12 @@ class N09Settings : public rex::SettingOwner {
     }));
     guards.push_back(force_wheel_mode.Bind([](const bool& v) {
       g_force_wheel_mode.store(v, std::memory_order_relaxed);
+    }));
+    guards.push_back(profile_name.Bind([](const std::string& v) {
+      SetProfileName(v);
+    }));
+    guards.push_back(profile_avatar.Bind([](const std::string& v) {
+      SetProfileAvatar(v);
     }));
   }
 };

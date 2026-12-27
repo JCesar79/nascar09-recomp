@@ -103,14 +103,15 @@ class Nascar09App : public rex::app::TitleApp {
         n09::g_ui_60fps.load(std::memory_order_relaxed));
     REXLOG_INFO(
         "[N09] PC QoL: apt_quit_menu={} shader_precompile={} aspect_ratio={} (override={:.4f}) "
-        "input_preset={} force_wheel={}",
+        "input_preset={} force_wheel={} profile_name='{}'",
         n09::g_apt_quit_menu.load(std::memory_order_relaxed),
         n09::g_shader_precompile.load(std::memory_order_relaxed),
         settings_.aspect_ratio.Get(),
         n09::g_aspect_ratio_override.load(std::memory_order_relaxed),
         n09::InputPresetName(
             static_cast<n09::InputPreset>(n09::g_input_preset.load(std::memory_order_relaxed))),
-        n09::g_force_wheel_mode.load(std::memory_order_relaxed));
+        n09::g_force_wheel_mode.load(std::memory_order_relaxed),
+        n09::GetProfileName());
 
     {
       std::string batch;
@@ -152,6 +153,7 @@ class Nascar09App : public rex::app::TitleApp {
     n09::LogThreadingStats();
     n09::LogGraphicsStats();
     n09::LogInputStats();
+    n09::LogProfileStats();
     TitleApp::OnTitleUnload(title);
   }
 

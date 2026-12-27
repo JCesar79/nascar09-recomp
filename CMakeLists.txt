@@ -27,6 +27,7 @@ set(NASCAR09_HOST_SOURCES
   src/gpu/graphics_hooks.cpp
   src/gpu/shader_precompile.cpp
   src/input/input_hooks.cpp
+  src/profile/profile_hooks.cpp
 )
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
@@ -51,9 +52,31 @@ if (EXISTS "${CMAKE_SOURCE_DIR}/data/shaders")
   )
 endif ()
 
+# Standalone NASCAR 09 Setup & Settings Launcher (Win32 + Direct2D + SDL3)
+if (WIN32)
+  get_filename_component(_N09_SDK_ROOT "${rexglue_DIR}/../../.." ABSOLUTE)
+  add_executable(nascar09_launcher WIN32
+    src/launcher/launcher_config.cpp
+    src/launcher/launcher_widgets.cpp
+    src/launcher/launcher_main.cpp
+  )
+  target_include_directories(nascar09_launcher PRIVATE
+    src/launcher
+    "${_N09_SDK_ROOT}/include"
+  )
+  target_compile_definitions(nascar09_launcher PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+  target_compile_options(nascar09_launcher PRIVATE -O2)
+  target_link_libraries(nascar09_launcher PRIVATE
+    d2d1 dwrite windowscodecs dxgi ole32 shell32 comdlg32 dwmapi uuid
+    "$<$<CONFIG:Debug>:${_N09_SDK_ROOT}/lib/SDL3d.lib>"
+    "$<$<CONFIG:RelWithDebInfo>:${_N09_SDK_ROOT}/lib/SDL3rd.lib>"
+    "$<$<NOT:$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>>:${_N09_SDK_ROOT}/lib/SDL3.lib>"
+  )
+endif ()
+
 if (WIN32)
   target_compile_definitions(nascar09_common PRIVATE _CRT_SECURE_NO_WARNINGS)
-  target_link_libraries(nascar09 PRIVATE Synchronization)
+  target_link_libraries(nascar09 PRIVATE Synchronization windowscodecs ole32)
   target_link_options(nascar09 PRIVATE -Wl,/MAP)
 endif ()
 

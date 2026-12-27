@@ -1,6 +1,6 @@
 # Hook Registry & Guest Address Reference
 
-Mechanically verified inventory of all **114 hooks** (`108 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) registered across `src/`.
+Mechanically verified inventory of all **117 hooks** (`111 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) registered across `src/`.
 
 ---
 
@@ -15,7 +15,8 @@ Mechanically verified inventory of all **114 hooks** (`108 REX_HOOK_RAW` + `6 RE
 | `src/input/input_hooks.cpp` | 8 | 0 | **8** |
 | `src/gpu/graphics_hooks.cpp` | 8 | 0 | **8** |
 | `src/video/native_vp6_hooks.cpp` | 4 | 0 | **4** |
-| **Total** | **108** | **6** | **114** |
+| `src/profile/profile_hooks.cpp` | 3 | 0 | **3** |
+| **Total** | **111** | **6** | **117** |
 
 ---
 
@@ -181,6 +182,16 @@ All gated by `nascar09.native_rwac_dsp`.
 | `sub_826056E8` | `VP6_StopDecoder` | always on (detaches native decoder) |
 | `sub_82605380` | `VP6_DecodeFrameToYUV` | `native_vp6` |
 | `sub_82459A10` | `CopyYUVToRenderable` | `native_vp6` |
+
+---
+
+## `src/profile/profile_hooks.cpp` (3)
+
+| Guest Address | Role | Toggle |
+| :--- | :--- | :--- |
+| `sub_828C55D0` | `XamUserGetName` (post-call override for `user_index == 0`) | `profile_name` (non-empty) |
+| `sub_828C8120` | `XamUserGetSigninInfo` (`X_USER_SIGNIN_INFO::name[16]` at `+24`) | `profile_name` (non-empty) |
+| `sub_828C5678` | `XUserReadGamerPictureByKey` / `XamReadTileToTexture` wrapper (WIC `D3DFMT_LIN_A8R8G8B8`) | `profile_avatar` (non-empty) |
 
 ---
 

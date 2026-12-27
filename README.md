@@ -17,7 +17,7 @@ A Windows x86-64 static recompilation of **NASCAR 09** (Xbox 360, Title ID `4541
 | **Runtime Stability Fixes** | Complete | Writable `cache:` partition mount (fixes track-entry hangs and replay cache writes), `ResourceTable` & Time-of-Day thread-safety guards, atomic RNA refcounting with pinned-shader teardown protection (fixes main-menu return crash on `PIT_CREW_TOOLS`), finite-timeout mutex delegation, and `pmodel_error.txt` open-storm suppression. |
 | **Graphics & Adaptive HDR** | Complete | ReXGlue Xenos GPU backend (D3D12 RTV default; Vulkan FBO supported). A targeted `R32_FLOAT` luminance-only resolve readback patch delivers retail-accurate Xbox 360 daytime adaptive HDR, nighttime lighting, and garage rendering without full-frame readback stalls. Dynamic Paint Booth filter suspension (`CustomCarBakeObj`) lets custom liveries bake, save, and render cleanly in Paint Booth, Garage, and on-track with zero racing overhead. Automatic startup shader pre-compilation (`nascar09.shader_precompile`) reconstructs `45410845.xsh` locally from user game files and seeds all four `.xpso` pipeline manifests (D3D12 RTV/ROV + Vulkan FBO/FSI) with D3D12↔Vulkan `.xsh` cache preservation. |
 | **Audio & Input** | Working | Stable 48 kHz audio output via SDL3 WASAPI and full Xbox 360 controller, keyboard, and racing wheel input with native driving-pipeline presets and per-axis steering/throttle/brake/vibration tuning (`src/input/input_hooks.cpp`). |
-| **PC QoL & Release Polish** | In Progress | Decoupled 60+ / unlocked render FPS, 60 Hz EA Apt UI, Hor+ widescreen/ultrawide/4:3 aspect-ratio & HUD scaling (`nascar09.aspect_ratio`), native EA Apt Main Menu *Quit to Desktop* hook (`nascar09.apt_quit_menu`), validated `2×2` (`1440p`) and `3×3` (`4K`, with `native_2x_msaa = false` on 4 GB GPUs) resolution scaling, complete controller/wheel presets, offline gameplay/mode soak testing, and automatic startup shader pre-compilation implemented and verified. Standalone setup/settings launcher (incl. custom username/avatar) and cross-GPU verification remain planned. |
+| **PC QoL & Release Polish** | In Progress | Decoupled 60+ / unlocked render FPS, 60 Hz EA Apt UI, Hor+ widescreen/ultrawide/4:3 aspect-ratio & HUD scaling (`nascar09.aspect_ratio`), native EA Apt Main Menu *Quit to Desktop* hook (`nascar09.apt_quit_menu`), validated `2×2` (`1440p`) and `3×3` (`4K`, with `native_2x_msaa = false` on 4 GB GPUs) resolution scaling, complete controller/wheel presets, offline gameplay/mode soak testing, automatic startup shader pre-compilation, and standalone Setup & Settings Launcher (`nascar09_launcher.exe` with NASCAR 09 Direct2D UI, SDL3 gamepad navigation & adaptive button prompts, live curve preview, and custom driver name/avatar hooks) implemented and verified. Cross-GPU verification and future physics-rate decoupling remain planned. |
 
 ### Performance Snapshot
 
@@ -46,13 +46,15 @@ Measured on a **2-core / 4-thread CPU + NVIDIA GeForce GTX 1050 Ti (8 GB RAM)**:
 | `src/gpu/` | AVX2 `FastLogx8` native HDR luminance reduction/stabilization (`sub_825BDD50`), dynamic physical-address binding for targeted Xenos resolve readback, Paint Booth `CustomCarBakeObj` dynamic readback-filter suspension & telemetry (`sub_825CD948`, `sub_825BD440`, `sub_825BD5D0`), `tzcnt` dirty-state bitmask flush (`sub_825663E8`), Hor+ 3D camera projection scaling (`sub_8259C9B0`), EA Apt HUD aspect-ratio scaling (`sub_823FEB48`), VP6 pixel-aspect override (`sub_82667220`) (`graphics_hooks.cpp`), and automatic startup shader cache reconstruction + `.xpso` manifest merging (`shader_precompile.h`, `shader_precompile.cpp`). |
 | `data/shaders/` | Copyright-clean shader offset/XOR recipe (`n09_xsh_recipe.bin`, zero raw microcode) and four deduplicated hash-only `.xpso` pipeline manifests (`rtv`, `rov`, `fbo`, `fsi`). |
 | `src/input/` | Native driving-pipeline controller and racing wheel presets: passive raw-stick capture (`sub_828C5E20`), wheel subtype & live `IsWheel` override (`sub_828C5E18`, `sub_8224D0F8`), non-destructive vibration scaling (`sub_828C5E30`), single-stage steering/throttle/brake shaping with internal curve neutralization (`sub_8224EED8`), and analog damper blending (`sub_8224A598`, `sub_8224A5F0`, `sub_8224A648`) (`input_hooks.cpp`). |
+| `src/profile/` | Custom driver name & gamerpic avatar hooks (`sub_828C55D0`, `sub_828C8120`, `sub_828C5678`) with WIC center-crop/scale to `64×64` `D3DFMT_LIN_A8R8G8B8` while keeping existing save folders intact (`profile_hooks.cpp`). |
+| `src/launcher/` | Standalone Win32 + Direct2D + SDL3 Setup & Settings Launcher (`nascar09_launcher.exe`) with authentic NASCAR 09 menus, 6 tabs, round-trip `nascar09.toml` editing, dump/shader-cache validator, live curve visualizer, Driver Card preview, and adaptive Xbox/PlayStation/Nintendo button prompts. |
 | `patches/rexglue-sdk-v0.16.0-targeted-readback.patch` | Minimal SDK patch adding `gpu.xenos.readback_resolve_address` and `gpu.xenos.readback_resolve_format` filtering to both the D3D12 and Vulkan Xenos command processors. |
 | `scripts/update_shader_manifests.py` | Builds, deduplicates, and self-verifies `data/shaders/` against a user's `qkl_boot.ast`, unpacked `default.xex`, and runtime shader cache. |
 | `scripts/profile_live.py` | Live Release sampling profiler with linker `.map` symbolization. |
 
 ## Technical Documentation
 
-Detailed technical write-ups covering the recompilation pipeline, reverse-engineered guest internals, and all **114** runtime hooks are maintained in [`docs/`](docs/README.md):
+Detailed technical write-ups covering the recompilation pipeline, reverse-engineered guest internals, and all **117** runtime hooks are maintained in [`docs/`](docs/README.md):
 
 - [Recompilation & Architecture](docs/recompilation-and-architecture.md) — Manifest, toolchain, `Nascar09App` lifecycle, lock-free settings mirrors, and profiling workflow.
 - [Native Subsystem Lifts](docs/native-subsystem-lifts.md) — CRT/math, AVX2 3×4 matrix multiply, EA RefPack & zlib inflate, On2 VP6.1 video, and RWAudioCore DSP/codecs.
@@ -60,7 +62,8 @@ Detailed technical write-ups covering the recompilation pipeline, reverse-engine
 - [Graphics, Adaptive HDR & Display](docs/graphics-hdr-and-display.md) — Native HDR luminance reduction, targeted `R32_FLOAT` SDK patch, Paint Booth custom car baking, startup shader pre-compilation, Hor+ aspect-ratio/HUD scaling, resolution scaling, and EA Apt *Quit to Desktop*.
 - [Runtime Stability Fixes](docs/runtime-stability-fixes.md) — Root-cause fixes for `cache:` hangs, `OnLoad` races, pinned-shader teardown crashes, timed-mutex ticks, and `pmodel_error.txt` churn.
 - [Controller & Racing Wheel Pipeline](docs/controller-and-wheel-pipeline.md) — NASCAR 09's 4-layer input stack and the 8-hook native steering/throttle/brake/vibration pipeline.
-- [Hook Registry & Guest Addresses](docs/hook-registry.md) — Complete inventory of all 114 hooks (`108 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) and verified guest global addresses.
+- [Setup & Settings Launcher & Profile Hooks](docs/launcher-and-profile.md) — Standalone Direct2D + SDL3 launcher, adaptive button prompts, dump validator, and custom driver name/avatar hooks.
+- [Hook Registry & Guest Addresses](docs/hook-registry.md) — Complete inventory of all 117 hooks (`111 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) and verified guest global addresses.
 
 ---
 
@@ -72,8 +75,8 @@ What remains before a public release:
   - End-to-end offline verification complete across Paint Booth (custom car creation, DXT1 baking, Garage, and track), Career / Chase for the Cup, Sprint Driver Challenges, Own the Track, Season, Pit Stops, Day/Night tracks, Replays, and Save/Load flows (excluding Xbox LIVE online mode).
 - [x] **Shader Pre-Compilation**
   - Automatic startup shader cache reconstruction from user game files (`n09_xsh_recipe.bin` + `src/gpu/shader_precompile.cpp`) and non-destructive `.xpso` pipeline manifests for D3D12 RTV/ROV and Vulkan FBO/FSI with D3D12↔Vulkan cache preservation.
-- [ ] **Setup & Settings Launcher**
-  - Build a pre-launch GUI exposing graphics, audio, input, and native-lift settings alongside guided setup for user-supplied game dumps and custom profile username/gamerpic avatar selection (replacing the ReXGlue SDK's white `XamReadTileToTexture` placeholder shown when editing custom driver info).
+- [x] **Setup & Settings Launcher**
+  - Shipped standalone `nascar09_launcher.exe` (Win32 + Direct2D + SDL3 Gamepad) with NASCAR 09-styled 6-tab UI, round-trip `nascar09.toml` editing, 7-file dump & shader-cache validator, live driving-curve & controller visualizer, adaptive Xbox/PlayStation/Nintendo button prompts, and custom driver name/gamerpic avatar hooks (`src/profile/profile_hooks.cpp`).
 - [ ] **PC Quality-of-Life Enhancements**
   - [x] Decoupled 60+ / unlocked render FPS (`nascar09.render_fps`), D3D9 `PresentationInterval` override, snapshot interpolation, and decoupled 60 Hz EA Apt UI (`nascar09.ui_60fps`) with retail 30 Hz simulation.
   - [x] Resolution scaling validation (`2×2` / `1440p` with MSAA; `3×3` / `4K` with `native_2x_msaa = false` on 4 GB GPUs), Hor+ aspect-ratio & EA Apt HUD scaling (`nascar09.aspect_ratio`), native EA Apt *Quit to Desktop* menu hook (`nascar09.apt_quit_menu`), and native steering/throttle/brake/vibration controller & racing wheel presets (`nascar09.input_preset`).
@@ -112,6 +115,8 @@ Registered in `src/n09_settings.h`:
 | `nascar09.throttle_*` | `0` / `-1` | No | Per-axis throttle overrides: `throttle_linearity`, `throttle_deadzone`, `throttle_saturation`, `throttle_sensitivity`, `throttle_damping`. |
 | `nascar09.brake_*` | `0` / `-1` | No | Per-axis brake overrides: `brake_linearity`, `brake_deadzone`, `brake_saturation`, `brake_sensitivity`, `brake_damping`. |
 | `nascar09.vibration_scale` | `-1.0` | No | Controller vibration intensity multiplier (`-1` = preset `1.0`, `0.0` = off, `0.0..2.0`). |
+| `nascar09.profile_name` | `""` | No | Custom in-game Xbox Live driver name (max 15 ASCII chars); preserves existing save folders. |
+| `nascar09.profile_avatar` | `""` | No | Custom PNG/JPG/BMP gamerpic avatar (center-cropped to `64×64` `D3DFMT_LIN_A8R8G8B8`). |
 
 ### Title-Layer GPU Defaults (`src/main.cpp`)
 
@@ -150,7 +155,13 @@ cmake --build H:\recomp\n09_rexglue\build --config Release -j 2
 
 *(Adjust `-j` to match your CPU thread count; `-j 2` is tuned for 2C/4T machines with 8 GB RAM.)*
 
-4. Launch with your extracted game data root:
+4. Launch via the Setup & Settings Launcher (recommended):
+
+```powershell
+H:\recomp\n09_rexglue\build\Release\nascar09_launcher.exe
+```
+
+Or launch `nascar09.exe` directly with your extracted game data root:
 
 ```powershell
 H:\recomp\n09_rexglue\build\Release\nascar09.exe --game_data_root="<path-to-game-files>"
