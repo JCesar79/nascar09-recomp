@@ -10,6 +10,10 @@
 #include <cstdint>
 #include <mutex>
 
+#if defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
+
 #include <rex/logging/log_category.h>
 #include <rex/settings_registry.h>
 
@@ -21,7 +25,54 @@ constexpr u32 kLumGlobalAddr = 0x82DEAE8Cu;
 constexpr u32 kNumBlocks = 180u * 80u;      // 14,400 float4 blocks
 constexpr u32 kTotalPixels = kNumBlocks * 4u;  // 57,600 pixels (320x180)
 constexpr double kLogEps = 1.0e-4;
+constexpr float kLogEpsf = 1.0e-4f;
 constexpr float kMaxValidLum = 65504.0f;
+constexpr double kLn2 = 0.693147180559945309417;
+
+// Fast float32 natural log using sqrt(0.5)..sqrt(2) range reduction + atanh series.
+// Max error < 3e-8 across positive finite floats.
+inline float FastLogf(float x) noexcept {
+  constexpr u32 kInvSqrt2Bits = 0x3F3504F3u;
+  const u32 bits = std::bit_cast<u32>(x);
+  const u32 u = bits - kInvSqrt2Bits;
+  const i32 e = static_cast<i32>(u) >> 23;
+  const float m = std::bit_cast<float>((u & 0x007FFFFFu) + kInvSqrt2Bits);
+  const float t = (m - 1.0f) / (m + 1.0f);
+  const float t2 = t * t;
+  const float poly =
+      std::fma(std::fma(std::fma(1.0f / 7.0f, t2, 1.0f / 5.0f), t2, 1.0f / 3.0f), t2, 1.0f);
+  const float ln_m = 2.0f * t * poly;
+  return std::fma(static_cast<float>(e), static_cast<float>(kLn2), ln_m);
+}
+
+#if defined(__AVX2__) && defined(__FMA__)
+inline __m256 FastLogx8(__m256 x) noexcept {
+  const __m256i kInvSqrt2 = _mm256_set1_epi32(0x3F3504F3);
+  const __m256i kMantMask = _mm256_set1_epi32(0x007FFFFF);
+  const __m256i bits = _mm256_castps_si256(x);
+  const __m256i u = _mm256_sub_epi32(bits, kInvSqrt2);
+  const __m256i e_i = _mm256_srai_epi32(u, 23);
+  const __m256 m = _mm256_castsi256_ps(_mm256_add_epi32(_mm256_and_si256(u, kMantMask), kInvSqrt2));
+  const __m256 one = _mm256_set1_ps(1.0f);
+  const __m256 t = _mm256_div_ps(_mm256_sub_ps(m, one), _mm256_add_ps(m, one));
+  const __m256 t2 = _mm256_mul_ps(t, t);
+  __m256 poly = _mm256_set1_ps(1.0f / 7.0f);
+  poly = _mm256_fmadd_ps(poly, t2, _mm256_set1_ps(1.0f / 5.0f));
+  poly = _mm256_fmadd_ps(poly, t2, _mm256_set1_ps(1.0f / 3.0f));
+  poly = _mm256_fmadd_ps(poly, t2, one);
+  const __m256 ln_m = _mm256_mul_ps(_mm256_add_ps(t, t), poly);
+  return _mm256_fmadd_ps(_mm256_cvtepi32_ps(e_i), _mm256_set1_ps(static_cast<float>(kLn2)), ln_m);
+}
+
+inline float HorizontalSum256(__m256 v) noexcept {
+  const __m128 lo = _mm256_castps256_ps128(v);
+  const __m128 hi = _mm256_extractf128_ps(v, 1);
+  __m128 s = _mm_add_ps(lo, hi);
+  s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+  s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 0x55));
+  return _mm_cvtss_f32(s);
+}
+#endif
 
 std::mutex g_hdr_mutex;
 u64 g_calls = 0;
@@ -58,7 +109,8 @@ REX_HOOK_RAW(sub_825BDD50) {
     const u32 phys = lum_buf & 0x1FFFFFFFu;
     if (phys != 0 && phys != g_bound_lum_phys.load(std::memory_order_relaxed)) {
       g_bound_lum_phys.store(phys, std::memory_order_relaxed);
-      auto res = REX_SETTINGS().SetText("gpu.xenos.readback_resolve_address", std::to_string(phys));
+      auto res = REX_SETTINGS().SetText(rex::SettingLayer::kTitle,
+                                        "gpu.xenos.readback_resolve_address", std::to_string(phys));
       if (res) {
         REXLOG_INFO("[HDR] Bound targeted resolve readback address=0x{:08X} (va=0x{:08X})", phys,
                     lum_buf);
@@ -77,9 +129,7 @@ REX_HOOK_RAW(sub_825BDD50) {
   float min_px = kMaxValidLum;
   float max_px = 0.0f;
 
-  for (u32 i = 0; i < kNumBlocks; ++i) {
-    const u32 off_dwords = REX_LOAD_U32(idx_tbl + i * 16u);
-    const u32 ea = (lum_buf + (off_dwords << 2)) & ~0xFu;
+  auto accum_scalar_block = [&](u32 ea) noexcept {
     for (u32 lane = 0; lane < 4u; ++lane) {
       const float p = std::bit_cast<float>(REX_LOAD_U32(ea + lane * 4u));
       if (!std::isfinite(p) || p < 0.0f || p > kMaxValidLum) {
@@ -92,9 +142,65 @@ REX_HOOK_RAW(sub_825BDD50) {
       if (p < min_px) min_px = p;
       if (p > max_px) max_px = p;
       ++valid_px;
-      sum += std::log(static_cast<double>(p) + kLogEps);
+      sum += static_cast<double>(FastLogf(p + kLogEpsf));
+    }
+  };
+
+#if defined(__AVX2__) && defined(__FMA__)
+  const __m128i bswap128 = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+  const __m256 v_zero = _mm256_setzero_ps();
+  const __m256 v_eps = _mm256_set1_ps(kLogEpsf);
+  const __m256 v_max_valid = _mm256_set1_ps(kMaxValidLum);
+  __m256 v_min = _mm256_set1_ps(kMaxValidLum);
+  __m256 v_max = _mm256_setzero_ps();
+
+  u32 i = 0;
+  for (; i + 1u < kNumBlocks; i += 2u) {
+    const u32 off0 = REX_LOAD_U32(idx_tbl + i * 16u);
+    const u32 off1 = REX_LOAD_U32(idx_tbl + (i + 1u) * 16u);
+    const u32 ea0 = (lum_buf + (off0 << 2)) & ~0xFu;
+    const u32 ea1 = (lum_buf + (off1 << 2)) & ~0xFu;
+    const __m128i r0 = _mm_shuffle_epi8(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(REX_RAW_ADDR(ea0))), bswap128);
+    const __m128i r1 = _mm_shuffle_epi8(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(REX_RAW_ADDR(ea1))), bswap128);
+    const __m256 v = _mm256_castsi256_ps(_mm256_set_m128i(r1, r0));
+    // Valid & strictly positive: (v > 0.0f) && (v <= 65504.0f) (ordered compare rejects NaN/Inf).
+    const __m256 ok_gt0 = _mm256_cmp_ps(v, v_zero, _CMP_GT_OQ);
+    const __m256 ok_le = _mm256_cmp_ps(v, v_max_valid, _CMP_LE_OQ);
+    if (_mm256_movemask_ps(_mm256_and_ps(ok_gt0, ok_le)) == 0xFF) [[likely]] {
+      v_min = _mm256_min_ps(v_min, v);
+      v_max = _mm256_max_ps(v_max, v);
+      const __m256 lv = FastLogx8(_mm256_add_ps(v, v_eps));
+      sum += static_cast<double>(HorizontalSum256(lv));
+      valid_px += 8u;
+    } else {
+      accum_scalar_block(ea0);
+      accum_scalar_block(ea1);
     }
   }
+  for (; i < kNumBlocks; ++i) {
+    const u32 off_dwords = REX_LOAD_U32(idx_tbl + i * 16u);
+    const u32 ea = (lum_buf + (off_dwords << 2)) & ~0xFu;
+    accum_scalar_block(ea);
+  }
+  {
+    alignas(32) float mins[8];
+    alignas(32) float maxs[8];
+    _mm256_store_ps(mins, v_min);
+    _mm256_store_ps(maxs, v_max);
+    for (int k = 0; k < 8; ++k) {
+      if (mins[k] < min_px) min_px = mins[k];
+      if (maxs[k] > max_px) max_px = maxs[k];
+    }
+  }
+#else
+  for (u32 i = 0; i < kNumBlocks; ++i) {
+    const u32 off_dwords = REX_LOAD_U32(idx_tbl + i * 16u);
+    const u32 ea = (lum_buf + (off_dwords << 2)) & ~0xFu;
+    accum_scalar_block(ea);
+  }
+#endif
 
   if (valid_px == 0) {
     min_px = 0.0f;
@@ -154,6 +260,45 @@ REX_HOOK_RAW(sub_825BDD50) {
         "[HDR] call={} buf=0x{:08X} raw={:.5f} out={:.5f} zeros={} bad={} min={:.4f} max={:.4f}{}",
         call_id, lum_buf, raw_lum, out_lum, zero_px, bad_px, min_px, max_px,
         rejected ? " [REJECTED]" : "");
+  }
+}
+
+REX_HOOK_RAW(sub_825663E8) {  // RenderLoop dirty-state bitmask flush (bits 1..42)
+  if (!n09::g_native_crt_math.load(std::memory_order_relaxed)) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_825663E8(ctx, base);
+  }
+  const u32 obj = ctx.r3.u32;
+  if (obj == 0u) {
+    return;
+  }
+  constexpr u64 kValidBits = 0x000007FFFFFFFFFEULL;  // bits 1..42 inclusive
+  u64 mask = REX_LOAD_U64(obj + 616u);
+  if ((mask & kValidBits) == 0u) {
+    return;
+  }
+  u32 cur_min_bit = 1u;
+  while (true) {
+    const u64 cur = REX_LOAD_U64(obj + 616u);
+    const u64 rem = cur & kValidBits & (~0ULL << cur_min_bit);
+    if (rem == 0u) {
+      break;
+    }
+    const u32 bit = static_cast<u32>(std::countr_zero(rem));
+    REX_STORE_U64(obj + 616u, cur & ~(1ULL << bit));
+    const u32 table = REX_LOAD_U32(obj + 608u);
+    const u32 entry = table + bit * 24u;
+    const u32 val = REX_LOAD_U32(obj + 632u + bit * 4u);
+    ctx.r3.u64 = REX_LOAD_U32(entry + 16u);
+    ctx.r4.u64 = val;
+    sub_82562D40(ctx, base);
+    ctx.r5.u64 = ctx.r3.u64;
+    ctx.r4.u64 = REX_LOAD_U32(entry + 12u);
+    ctx.r3.u64 = obj;
+    sub_82562620(ctx, base);
+    cur_min_bit = bit + 1u;
+    if (cur_min_bit > 42u) {
+      break;
+    }
   }
 }
 

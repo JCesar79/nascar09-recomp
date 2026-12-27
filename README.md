@@ -12,22 +12,23 @@ A Windows x86-64 static recompilation of **NASCAR 09** (Xbox 360, Title ID `4541
 | Area | Status | Details |
 | :--- | :--- | :--- |
 | **Core Recompilation & Boot** | Complete | Full static PPC→C++ recompilation of `default.xex`. Boots cleanly to the title screen, main-menu garage, quick race, full 43-car grids, and race-to-menu round-trips. |
-| **Native CPU & Media Lifts** | Complete | Native x86-64 CRT/string/math (24 leaf hooks), EA RefPack/QFS & zlib inflate, EA VP6 video decoder (smooth 720p/368p FMVs), and AVX2/FMA RenderWare Audio Core (RWAC) DSP & codec kernels, compiled with `-march=x86-64-v3`. |
-| **Threading & Frame Pacing** | Complete | Monotonic QPC clock, high-resolution waitable-timer frame pacing, Win32 `WaitOnAddress` Job Manager workers, adaptive D3D GPU-fence wait, `_mm_pause` in PPC `db16cyc` spin loops, `EA::Thread::Mutex` fast path, and `OnLoad` thread priority demotion. |
+| **Native CPU & Media Lifts** | Complete | Native x86-64 CRT/string/math (24 leaf hooks), SSE/FMA 3×4 affine matrix multiply (`sub_82382108`), `tzcnt` dirty-state bitmask flush (`sub_825663E8`), AVX2 `FastLogx8` HDR luminance reduction (`sub_825BDD50`), EA RefPack/QFS & zlib inflate, EA VP6 video decoder (smooth 720p/368p FMVs), and AVX2/FMA RenderWare Audio Core (RWAC) DSP & codec kernels (incl. IMDCT overlap-add `sub_8264D278` and IIR filter `sub_8260DF98`), compiled with `-march=x86-64-v3`. |
+| **Threading & Frame Pacing** | Complete | Monotonic QPC clock, high-resolution waitable-timer frame pacing, Win32 `WaitOnAddress` Job Manager workers, adaptive D3D GPU-fence wait, `_mm_pause` in PPC `db16cyc` spin loops, `EA::Thread::Mutex` fast path, `OnLoad` thread priority demotion, decoupled `RenderLoop` high/unlocked FPS (`nascar09.render_fps`) with D3D9 `PresentationInterval` override, and same-thread 60 Hz EA Apt / HUD UI mid-tick pacing (`nascar09.ui_60fps`) while keeping `SimulationLoop` at retail 30 Hz. |
 | **Runtime Stability Fixes** | Complete | Writable `cache:` partition mount (fixes track-entry hangs and replay cache writes), `ResourceTable` & Time-of-Day thread-safety guards, atomic RNA refcounting with pinned-shader teardown protection (fixes main-menu return crash on `PIT_CREW_TOOLS`), finite-timeout mutex delegation, and `pmodel_error.txt` open-storm suppression. |
 | **Graphics & Adaptive HDR** | Complete | ReXGlue Xenos GPU backend (D3D12 RTV default; Vulkan FBO supported). A targeted `R32_FLOAT` luminance-only resolve readback patch delivers retail-accurate Xbox 360 daytime adaptive HDR, nighttime lighting, and garage rendering without full-frame readback stalls. |
 | **Audio & Input** | Working | Stable 48 kHz audio output via SDL3 WASAPI and full Xbox 360 controller / keyboard input via SDL3 HID. |
-| **PC QoL & Release Polish** | Planned | Standalone setup/settings launcher, ahead-of-time shader pre-compilation, 60+ FPS / resolution-scaling polish, full mode soak testing, and multi-GPU verification. |
+| **PC QoL & Release Polish** | In Progress | Decoupled 60+ / unlocked render FPS, 60 Hz EA Apt UI, and resolution-scaling support implemented. Standalone setup/settings launcher, ahead-of-time shader pre-compilation, HUD/aspect-ratio polish, racing wheel presets, full mode soak testing, and multi-GPU verification remain planned. |
 
 ### Performance Snapshot
 
-Measured on a **2-core / 4-thread CPU + NVIDIA GeForce GTX 1050 Ti (8 GB RAM)** in a full **43-car Michigan Day** race grid:
+Measured on a **2-core / 4-thread CPU + NVIDIA GeForce GTX 1050 Ti (8 GB RAM)**:
 
-| Build / Configuration | FPS | CPU | GPU | Notes |
-| :--- | :---: | :---: | :---: | :--- |
-| **Baseline (pre-Phase 3 CPU/threading lifts, without full readback)** | 30 | 80%+ | 80%+ | Heavy spin-loop and GPU-fence polling overhead |
-| **Baseline (unfiltered `readback_resolve = full`)** | 22 | ~37–44% | ~56–65% | Retail-accurate adaptive HDR, stalled by full-frame GPU→CPU resolve readbacks |
-| **Current (native lifts + targeted HDR readback patch)** | **30 (locked)** | **~40%** | **~80%** | Retail-accurate adaptive HDR (`320×180` `R32_FLOAT` luminance target only), stable audio, and smooth VP6 playback |
+| Build / Configuration | Scene | FPS | CPU | GPU | Notes |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **Baseline (pre-Phase 3 CPU/threading lifts, without full readback)** | 43-car Michigan Day | 30 | 80%+ | 80%+ | Heavy spin-loop and GPU-fence polling overhead |
+| **Baseline (unfiltered `readback_resolve = full`)** | 43-car Michigan Day | 22 | ~37–44% | ~56–65% | Retail-accurate adaptive HDR, stalled by full-frame GPU→CPU resolve readbacks |
+| **Current (native lifts + targeted HDR readback patch)** | 43-car Michigan Day | **~30** | **~40%** | **~80%** | Retail-accurate adaptive HDR (`320×180` `R32_FLOAT` luminance target only), stable audio; hardware-limited below 60 FPS on 2C/4T + GTX 1050 Ti |
+| **Current (`render_fps = 60`, `ui_60fps = true`)** | Garage & Menus | **60 (locked)** | — | — | Decoupled snapshot-interpolated 60 FPS rendering and 60 Hz EA Apt UI with retail 30 Hz simulation; `render_fps = 0` scales unlocked on faster hardware |
 
 ---
 
@@ -37,12 +38,12 @@ Measured on a **2-core / 4-thread CPU + NVIDIA GeForce GTX 1050 Ti (8 GB RAM)** 
 | :--- | :--- |
 | `src/main.cpp` | `TitleApp` entrypoint, title-layer GPU defaults (`render_target_path=rtv`, `readback_resolve=full`, `readback_resolve_format=36`), writable `cache:` partition mount, and startup/shutdown diagnostics. |
 | `src/n09_settings.h` | Defines the `nascar09.*` runtime settings and lock-free atomic mirrors for hot-path hooks. |
-| `src/nascar09_hooks.cpp` | Leaf CRT/string/math hooks (24 functions), `ResourceTable` & Time-of-Day mutex/bounds guards, atomic big-endian RNA `AddRef`/`Release` (`sub_82560C08`, `sub_82560C18`, `sub_821E69E8`), pinned-shader teardown protection (`sub_821ED2D8`, `sub_8259FFE0`), `SyncResolveRnaShader` `errorMissing` safety fallback (`sub_821E75A8`), and `pmodel_error.txt` suppression. |
+| `src/nascar09_hooks.cpp` | Leaf CRT/string/math hooks (24 functions), SSE/FMA 3×4 affine matrix multiply (`sub_82382108`), `ResourceTable` & Time-of-Day mutex/bounds guards, atomic big-endian RNA `AddRef`/`Release` (`sub_82560C08`, `sub_82560C18`, `sub_821E69E8`), pinned-shader teardown protection (`sub_821ED2D8`, `sub_8259FFE0`), `SyncResolveRnaShader` `errorMissing` safety fallback (`sub_821E75A8`), and `pmodel_error.txt` suppression. |
 | `src/io/` | Native EA RefPack/QFS and zlib decompression replacing `rw::core::codec::ZlibInflate` and libpng zlib (`native_inflate.cpp`, `native_inflate_hooks.cpp`). |
 | `src/video/` | Native EA VP6 video decoder for smooth FMV playback (`native_vp6.cpp`, `vp6_tables.h`, `native_vp6_hooks.cpp`). |
-| `src/audio/` | Native AVX2/FMA RenderWare Audio Core (RWAC) DSP and codec kernels (`rwac_codecs_native.cpp`). |
-| `src/threading/` | PPC `db16cyc` spin-loop `_mm_pause` mid-ASM hooks (6 sites), QPC monotonic clock, high-resolution waitable-timer frame pacing, `EA::Thread::Mutex` infinite-lock fast path, Win32 `WaitOnAddress` Job Manager workers, and adaptive D3D GPU-fence wait (`threading_hooks.cpp`). |
-| `src/gpu/` | Native HDR luminance reduction/stabilization (`sub_825BDD50`) and dynamic physical-address binding for targeted Xenos resolve readback (`graphics_hooks.cpp`). |
+| `src/audio/` | Native AVX2/FMA RenderWare Audio Core (RWAC) DSP and codec kernels, including 72-float IMDCT overlap-add (`sub_8264D278`) and scalar IIR filter (`sub_8260DF98`) (`rwac_codecs_native.cpp`). |
+| `src/threading/` | PPC `db16cyc` spin-loop `_mm_pause` mid-ASM hooks (6 sites), QPC monotonic clock, high-resolution waitable-timer frame pacing, `EA::Thread::Mutex` infinite-lock fast path, Win32 `WaitOnAddress` Job Manager workers, adaptive D3D GPU-fence wait, D3D9 `PresentationInterval` override (`sub_827C7D18`), loop registration (`sub_822518C8`, `sub_82252DD8`, `sub_82252F78`), same-thread 60 Hz EA Apt / HUD mid-tick pacing (`sub_822EE788`, `sub_821F71C8`), and snapshot FPS telemetry (`sub_825ECE00`) (`threading_hooks.cpp`). |
+| `src/gpu/` | AVX2 `FastLogx8` native HDR luminance reduction/stabilization (`sub_825BDD50`), dynamic physical-address binding for targeted Xenos resolve readback, and `tzcnt` dirty-state bitmask flush (`sub_825663E8`) (`graphics_hooks.cpp`). |
 | `patches/rexglue-sdk-v0.16.0-targeted-readback.patch` | Minimal SDK patch adding `gpu.xenos.readback_resolve_address` and `gpu.xenos.readback_resolve_format` filtering to both the D3D12 and Vulkan Xenos command processors. |
 | `scripts/profile_live.py` | Live Release sampling profiler with linker `.map` symbolization. |
 
@@ -59,7 +60,9 @@ What remains before a public release:
 - [ ] **Setup & Settings Launcher**
   - Build a pre-launch GUI exposing graphics, audio, input, and native-lift settings alongside guided setup for user-supplied game dumps.
 - [ ] **PC Quality-of-Life Enhancements**
-  - Investigate higher / unlocked frame rates (60+ FPS timestep and physics behavior), validate resolution scaling, polish HUD/aspect-ratio scaling, and add racing wheel / controller presets.
+  - [x] Decoupled 60+ / unlocked render FPS (`nascar09.render_fps`), D3D9 `PresentationInterval` override, snapshot interpolation, and decoupled 60 Hz EA Apt UI (`nascar09.ui_60fps`) with retail 30 Hz simulation.
+  - [ ] Validate resolution scaling, polish HUD/aspect-ratio scaling, and add racing wheel / controller presets.
+  - [ ] Future: decouple internal player and AI physics rates so simulation tick rates above 30 Hz run at normal 1× game speed.
 - [ ] **Release Packaging & Cross-GPU Testing**
   - Automate building with the targeted HDR SDK patch and verify behavior across NVIDIA, AMD, and Intel GPUs on both D3D12 and Vulkan.
 
@@ -69,11 +72,11 @@ What remains before a public release:
 
 ### `nascar09.*` Hooks & Features
 
-All project settings default to `true` and are registered in `src/n09_settings.h`:
+Registered in `src/n09_settings.h`:
 
 | Setting | Default | Locked In-Game | Description |
 | :--- | :---: | :---: | :--- |
-| `nascar09.native_crt_math` | `true` | No | Use native x86-64 CRT, memory, string, and math hooks. |
+| `nascar09.native_crt_math` | `true` | No | Use native x86-64 CRT, memory, string, and math hooks (incl. `sub_82382108` and `sub_825663E8`). |
 | `nascar09.native_inflate` | `true` | No | Use native EA RefPack/QFS and zlib inflate. |
 | `nascar09.native_vp6` | `true` | No | Use native EA VP6 video decoder. |
 | `nascar09.native_rwac_dsp` | `true` | No | Use native AVX2/FMA RWAudioCore DSP and codec kernels. |
@@ -83,6 +86,8 @@ All project settings default to `true` and are registered in `src/n09_settings.h
 | `nascar09.native_job_sync` | `true` | Yes | Use Win32 `WaitOnAddress` for Job Manager worker threads. |
 | `nascar09.hdr_lum_stabilize` | `true` | No | Stabilize native HDR luminance readback (temporal median + invalid-frame rejection). |
 | `nascar09.targeted_hdr_readback` | `true` | No | Dynamically bind `gpu.xenos.readback_resolve_address` to the HDR luminance texture. |
+| `nascar09.render_fps` | `60` | No | Target `RenderLoop` FPS (`0` = unlocked, `30` = retail, `60+` = interpolated high FPS; overrides D3D9 `PresentationInterval`). |
+| `nascar09.ui_60fps` | `true` | No | Decouple EA Apt / HUD UI updates to 60 Hz via same-thread mid-tick updates when `render_fps > 30` or unlocked. |
 
 ### Title-Layer GPU Defaults (`src/main.cpp`)
 

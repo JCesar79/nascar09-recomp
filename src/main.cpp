@@ -20,10 +20,20 @@ class Nascar09App : public rex::app::TitleApp {
     settings_.BindAtomics(setting_guards_);
   }
 
+  ~Nascar09App() override {
+    if (settings_registered_) {
+      REX_SETTINGS().Unregister(settings_);
+    }
+  }
+
  protected:
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     auto res = TitleApp::OnConfigure(settings);
     if (!res) return res;
+    if (!settings_registered_) {
+      if (auto reg = settings.Register(settings_); !reg) return reg;
+      settings_registered_ = true;
+    }
     (void)settings.SetText(rex::SettingLayer::kTitle, "gpu.d3d12.render_target_path", "rtv");
     (void)settings.SetText(rex::SettingLayer::kTitle, "gpu.xenos.readback_resolve", "full");
     (void)settings.SetText(rex::SettingLayer::kTitle, "gpu.xenos.readback_resolve_format", "36");
@@ -66,13 +76,16 @@ class Nascar09App : public rex::app::TitleApp {
         n09::g_native_rwac_dsp.load(std::memory_order_relaxed));
     REXLOG_INFO(
         "[N09] Stage 3B threading: spin_pauses={} smart_frame_wait={} native_threading={} "
-        "native_job_sync={} hdr_lum_stabilize={} targeted_hdr_readback={}",
+        "native_job_sync={} hdr_lum_stabilize={} targeted_hdr_readback={} render_fps={} "
+        "ui_60fps={}",
         n09::g_spin_pauses.load(std::memory_order_relaxed),
         n09::g_smart_frame_wait.load(std::memory_order_relaxed),
         n09::g_native_threading.load(std::memory_order_relaxed),
         n09::g_native_job_sync.load(std::memory_order_relaxed),
         n09::g_hdr_lum_stabilize.load(std::memory_order_relaxed),
-        n09::g_targeted_hdr_readback.load(std::memory_order_relaxed));
+        n09::g_targeted_hdr_readback.load(std::memory_order_relaxed),
+        n09::g_render_fps.load(std::memory_order_relaxed),
+        n09::g_ui_60fps.load(std::memory_order_relaxed));
 
     {
       std::string batch;
@@ -117,6 +130,7 @@ class Nascar09App : public rex::app::TitleApp {
 
  private:
   n09::N09Settings settings_;
+  bool settings_registered_ = false;
   std::vector<rex::ScopeGuard> setting_guards_;
 };
 

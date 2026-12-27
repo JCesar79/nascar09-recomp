@@ -1174,3 +1174,97 @@ REX_HOOK_RAW(sub_82611838) {
   }
 #endif
 }
+
+// ============================================================================
+// 14. EALayer3/MP3 72-Float IMDCT Overlap-Add (sub_8264D278)
+// ============================================================================
+REX_HOOK_RAW(sub_8264D278) {
+  if (!nascar09::audio::UseNativeDsp()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_8264D278(ctx, base);
+  }
+  const u32 out_va = ctx.r3.u32;
+  const u32 in_va = ctx.r4.u32;
+  const u32 prev_va = ctx.r5.u32;
+  if (!out_va || !in_va || !prev_va) {
+    REX_MUSTTAIL return __imp__sub_8264D278(ctx, base);
+  }
+  u8* out_raw = static_cast<u8*>(REX_RAW_ADDR(out_va));
+  const u8* in_raw = static_cast<const u8*>(REX_RAW_ADDR(in_va));
+  u8* prev_raw = static_cast<u8*>(REX_RAW_ADDR(prev_va));
+
+#if defined(__AVX2__) && defined(__FMA__)
+  const __m256i bswap = nascar09::audio::Bswap32Mask256();
+  for (u32 i = 0; i < 72u; i += 8u) {
+    const __m256 vin = nascar09::audio::LoadBeF32x8(in_raw + i * 4u, bswap);
+    const __m256 vprev = nascar09::audio::LoadBeF32x8(prev_raw + i * 4u, bswap);
+    nascar09::audio::StoreBeF32x8(out_raw + i * 4u, _mm256_add_ps(vin, vprev), bswap);
+  }
+#else
+  for (u32 i = 0; i < 72u; ++i) {
+    const float vin = nascar09::audio::LoadBeF32(in_raw + i * 4u);
+    const float vprev = nascar09::audio::LoadBeF32(prev_raw + i * 4u);
+    nascar09::audio::StoreBeF32(out_raw + i * 4u, vin + vprev);
+  }
+#endif
+  std::memmove(prev_raw, in_raw + 288u, 288u);
+}
+
+// ============================================================================
+// 15. RWAudioCore Scalar IIR Filter Kernel (sub_8260DF98)
+// ============================================================================
+REX_HOOK_RAW(sub_8260DF98) {
+  if (!nascar09::audio::UseNativeDsp()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_8260DF98(ctx, base);
+  }
+  const i32 count = ctx.r3.s32;
+  if (count <= 0) {
+    return;
+  }
+  const u32 add_mode = REX_STACK_LOAD_U32(ctx.r1.u32 + 100u);
+  const u32 dst_y_va = REX_STACK_LOAD_U32(ctx.r1.u32 + 84u);
+  const u32 out_z_va = REX_STACK_LOAD_U32(ctx.r1.u32 + 92u);
+  const u32 in_x_va = ctx.r9.u32;
+  const u32 state_va = ctx.r10.u32;
+  if (!dst_y_va || !out_z_va || !in_x_va || !state_va) {
+    REX_MUSTTAIL return __imp__sub_8260DF98(ctx, base);
+  }
+
+  const float a1 = static_cast<float>(ctx.f1.f64);
+  const float a2 = static_cast<float>(ctx.f2.f64);
+  const float b1 = static_cast<float>(ctx.f3.f64);
+  const float b2 = static_cast<float>(ctx.f4.f64);
+  float y_prev = static_cast<float>(ctx.f5.f64);
+
+  u8* dst_y_raw = static_cast<u8*>(REX_RAW_ADDR(dst_y_va));
+  u8* out_z_raw = static_cast<u8*>(REX_RAW_ADDR(out_z_va));
+  const u8* in_x_raw = static_cast<const u8*>(REX_RAW_ADDR(in_x_va));
+  const u8* state_raw = static_cast<const u8*>(REX_RAW_ADDR(state_va));
+
+  const u32 n = static_cast<u32>(count);
+  if (add_mode == 0u) {
+    for (u32 i = 0; i < n; ++i) {
+      const float x = nascar09::audio::LoadBeF32(in_x_raw + i * 4u);
+      const float s_prev = nascar09::audio::LoadBeF32(state_raw + i * 4u);
+      const float s_curr = nascar09::audio::LoadBeF32(state_raw + (i + 1u) * 4u);
+      float y = std::fma(-y_prev, a1, x);
+      y = std::fma(-s_curr, a2, y);
+      nascar09::audio::StoreBeF32(dst_y_raw + i * 4u, y);
+      const float z = std::fma(s_prev, b1, s_curr);
+      nascar09::audio::StoreBeF32(out_z_raw + i * 4u, z * b2);
+      y_prev = nascar09::audio::LoadBeF32(dst_y_raw + i * 4u);
+    }
+  } else {
+    for (u32 i = 0; i < n; ++i) {
+      const float x = nascar09::audio::LoadBeF32(in_x_raw + i * 4u);
+      const float s_prev = nascar09::audio::LoadBeF32(state_raw + i * 4u);
+      const float s_curr = nascar09::audio::LoadBeF32(state_raw + (i + 1u) * 4u);
+      float y = std::fma(-y_prev, a1, x);
+      y = std::fma(-s_curr, a2, y);
+      nascar09::audio::StoreBeF32(dst_y_raw + i * 4u, y);
+      const float z = std::fma(s_prev, b1, s_curr);
+      const float cur_z = nascar09::audio::LoadBeF32(out_z_raw + i * 4u);
+      nascar09::audio::StoreBeF32(out_z_raw + i * 4u, std::fma(z, b2, cur_z));
+      y_prev = nascar09::audio::LoadBeF32(dst_y_raw + i * 4u);
+    }
+  }
+}

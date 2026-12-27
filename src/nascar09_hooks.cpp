@@ -10,6 +10,10 @@
 #include <cwchar>
 #include <mutex>
 
+#if defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
+
 #include <rex/logging/log_category.h>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -557,4 +561,105 @@ REX_HOOK_RAW(sub_828D8E78) {
     return;
   }
   REX_MUSTTAIL return __imp__sub_828D8E78(ctx, base);
+}
+
+// ============================================================================
+// Native 3x4 Affine Matrix Multiply (sub_82382108, SimulationLoop hotspot)
+// Preserves exact guest aliasing safety, unwritten col 3, and row 2 quirk (b[7]).
+// ============================================================================
+
+REX_HOOK_RAW(sub_82382108) {
+  if (!UseNativeCrtMath()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_82382108(ctx, base);
+  }
+  const u32 dst_va = ctx.r3.u32;
+  const u32 a_va = ctx.r4.u32;
+  const u32 b_va = ctx.r5.u32;
+  if (!dst_va || !a_va || !b_va) {
+    REX_MUSTTAIL return __imp__sub_82382108(ctx, base);
+  }
+
+  const u8* a_raw = static_cast<const u8*>(REX_RAW_ADDR(a_va));
+  const u8* b_raw = static_cast<const u8*>(REX_RAW_ADDR(b_va));
+  u8* dst_raw = static_cast<u8*>(REX_RAW_ADDR(dst_va));
+
+  auto load_be_f32 = [](const u8* p) noexcept -> float {
+    u32 raw;
+    std::memcpy(&raw, p, sizeof(raw));
+    return std::bit_cast<float>(__builtin_bswap32(raw));
+  };
+  auto store_be_f32 = [](u8* p, float v) noexcept {
+    const u32 raw = __builtin_bswap32(std::bit_cast<u32>(v));
+    std::memcpy(p, &raw, sizeof(raw));
+  };
+
+#if defined(__AVX2__) && defined(__FMA__)
+  const __m128i bswap = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+  auto load_row = [&](const u8* p) noexcept -> __m128 {
+    const __m128i raw = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+    return _mm_castsi128_ps(_mm_shuffle_epi8(raw, bswap));
+  };
+  const __m128 a0 = load_row(a_raw + 0);
+  const __m128 a1 = load_row(a_raw + 16);
+  const __m128 a2 = load_row(a_raw + 32);
+  const __m128 a3 = load_row(a_raw + 48);
+  const __m128 b0 = load_row(b_raw + 0);
+  const __m128 b1 = load_row(b_raw + 16);
+  const __m128 b2 = load_row(b_raw + 32);
+  const __m128 b3 = load_row(b_raw + 48);
+
+  const __m128 b1w_a3 = _mm_mul_ps(_mm_shuffle_ps(b1, b1, _MM_SHUFFLE(3, 3, 3, 3)), a3);
+
+  const __m128 r0 = _mm_fmadd_ps(
+      _mm_shuffle_ps(b0, b0, _MM_SHUFFLE(0, 0, 0, 0)), a0,
+      _mm_fmadd_ps(_mm_shuffle_ps(b0, b0, _MM_SHUFFLE(1, 1, 1, 1)), a1,
+                   _mm_fmadd_ps(_mm_shuffle_ps(b0, b0, _MM_SHUFFLE(2, 2, 2, 2)), a2,
+                                _mm_mul_ps(_mm_shuffle_ps(b0, b0, _MM_SHUFFLE(3, 3, 3, 3)), a3))));
+  const __m128 r1 = _mm_add_ps(
+      _mm_fmadd_ps(_mm_shuffle_ps(b1, b1, _MM_SHUFFLE(0, 0, 0, 0)), a0,
+                   _mm_fmadd_ps(_mm_shuffle_ps(b1, b1, _MM_SHUFFLE(1, 1, 1, 1)), a1,
+                                _mm_mul_ps(_mm_shuffle_ps(b1, b1, _MM_SHUFFLE(2, 2, 2, 2)), a2))),
+      b1w_a3);
+  // Exact guest quirk: row 2 uses b[7] (B[1][3]) instead of b[11] (B[2][3]).
+  const __m128 r2 = _mm_add_ps(
+      _mm_fmadd_ps(_mm_shuffle_ps(b2, b2, _MM_SHUFFLE(0, 0, 0, 0)), a0,
+                   _mm_fmadd_ps(_mm_shuffle_ps(b2, b2, _MM_SHUFFLE(1, 1, 1, 1)), a1,
+                                _mm_mul_ps(_mm_shuffle_ps(b2, b2, _MM_SHUFFLE(2, 2, 2, 2)), a2))),
+      b1w_a3);
+  const __m128 r3 = _mm_fmadd_ps(
+      _mm_shuffle_ps(b3, b3, _MM_SHUFFLE(0, 0, 0, 0)), a0,
+      _mm_fmadd_ps(_mm_shuffle_ps(b3, b3, _MM_SHUFFLE(1, 1, 1, 1)), a1,
+                   _mm_fmadd_ps(_mm_shuffle_ps(b3, b3, _MM_SHUFFLE(2, 2, 2, 2)), a2,
+                                _mm_mul_ps(_mm_shuffle_ps(b3, b3, _MM_SHUFFLE(3, 3, 3, 3)), a3))));
+
+  auto store_row3 = [&](u8* p, __m128 v) noexcept {
+    alignas(16) u32 lanes[4];
+    _mm_store_si128(reinterpret_cast<__m128i*>(lanes), _mm_shuffle_epi8(_mm_castps_si128(v), bswap));
+    std::memcpy(p, lanes, 12);  // Do not overwrite col 3 (+12, +28, +44, +60).
+  };
+  store_row3(dst_raw + 0, r0);
+  store_row3(dst_raw + 16, r1);
+  store_row3(dst_raw + 32, r2);
+  store_row3(dst_raw + 48, r3);
+#else
+  float a[16], b[16];
+  for (int i = 0; i < 16; ++i) {
+    a[i] = load_be_f32(a_raw + i * 4);
+    b[i] = load_be_f32(b_raw + i * 4);
+  }
+  const float b7_a12 = b[7] * a[12];
+  const float b7_a13 = b[7] * a[13];
+  const float b7_a14 = b[7] * a[14];
+  for (int c = 0; c < 3; ++c) {
+    store_be_f32(dst_raw + 0 + c * 4,
+                 std::fma(b[0], a[c], std::fma(b[1], a[4 + c], std::fma(b[2], a[8 + c], b[3] * a[12 + c]))));
+    const float r1_base = std::fma(b[4], a[c], std::fma(b[5], a[4 + c], b[6] * a[8 + c]));
+    const float r2_base = std::fma(b[8], a[c], std::fma(b[9], a[4 + c], b[10] * a[8 + c]));
+    const float w = (c == 0) ? b7_a12 : ((c == 1) ? b7_a13 : b7_a14);
+    store_be_f32(dst_raw + 16 + c * 4, r1_base + w);
+    store_be_f32(dst_raw + 32 + c * 4, r2_base + w);
+    store_be_f32(dst_raw + 48 + c * 4,
+                 std::fma(b[12], a[c], std::fma(b[13], a[4 + c], std::fma(b[14], a[8 + c], b[15] * a[12 + c]))));
+  }
+#endif
 }
