@@ -88,6 +88,46 @@ std::atomic<u32> g_apt_camera_va{0};
 std::atomic<f32> g_applied_apt_aspect{0.0f};
 std::atomic<u64> g_proj_aspect_overrides{0};
 
+std::mutex g_readback_filter_mutex;
+std::atomic<bool> g_readback_filter_suspended{false};
+std::atomic<i32> g_custom_car_bake_grace{0};
+std::atomic<u64> g_custom_car_bakes{0};
+std::atomic<u64> g_custom_car_encodes_done{0};
+std::atomic<u32> g_custom_car_last_nonzero_rgb{0};
+std::atomic<u32> g_custom_car_last_nonzero_dxt{0};
+
+void SetReadbackFilterSuspended(bool suspend) {
+  std::lock_guard<std::mutex> lock(g_readback_filter_mutex);
+  if (suspend) {
+    if (!g_readback_filter_suspended.load(std::memory_order_relaxed)) {
+      g_readback_filter_suspended.store(true, std::memory_order_release);
+      (void)REX_SETTINGS().SetText(rex::SettingLayer::kTitle,
+                                   "gpu.xenos.readback_resolve_address", "0");
+      (void)REX_SETTINGS().SetText(rex::SettingLayer::kTitle,
+                                   "gpu.xenos.readback_resolve_format", "-1");
+      REXLOG_INFO(
+          "[GFX] CustomCarBake active - temporarily suspended targeted HDR readback filter");
+    }
+  } else {
+    if (g_readback_filter_suspended.load(std::memory_order_relaxed)) {
+      g_readback_filter_suspended.store(false, std::memory_order_release);
+      if (n09::g_targeted_hdr_readback.load(std::memory_order_relaxed)) {
+        (void)REX_SETTINGS().SetText(rex::SettingLayer::kTitle,
+                                     "gpu.xenos.readback_resolve_format", "36");
+        const u32 phys = g_bound_lum_phys.load(std::memory_order_relaxed);
+        if (phys != 0u) {
+          (void)REX_SETTINGS().SetText(rex::SettingLayer::kTitle,
+                                       "gpu.xenos.readback_resolve_address", std::to_string(phys));
+        }
+        REXLOG_INFO(
+            "[GFX] CustomCarBake complete - restored targeted HDR readback filter (fmt=36 "
+            "addr=0x{:08X})",
+            phys);
+      }
+    }
+  }
+}
+
 inline float Median3(float a, float b, float c) noexcept {
   if (a > b) std::swap(a, b);
   if (b > c) std::swap(b, c);
@@ -108,19 +148,30 @@ REX_HOOK_RAW(sub_825BDD50) {
     return;
   }
 
+  if (g_readback_filter_suspended.load(std::memory_order_acquire)) {
+    const i32 prev = g_custom_car_bake_grace.fetch_sub(1, std::memory_order_acq_rel);
+    if (prev <= 1) {
+      g_custom_car_bake_grace.store(0, std::memory_order_relaxed);
+      SetReadbackFilterSuspended(false);
+    }
+  }
+
   if (n09::g_targeted_hdr_readback.load(std::memory_order_relaxed)) {
     const u32 phys = lum_buf & 0x1FFFFFFFu;
-    if (phys != 0 && phys != g_bound_lum_phys.load(std::memory_order_relaxed)) {
+    if (phys != 0u && phys != g_bound_lum_phys.load(std::memory_order_relaxed)) {
       g_bound_lum_phys.store(phys, std::memory_order_relaxed);
-      auto res = REX_SETTINGS().SetText(rex::SettingLayer::kTitle,
-                                        "gpu.xenos.readback_resolve_address", std::to_string(phys));
-      if (res) {
-        REXLOG_INFO("[HDR] Bound targeted resolve readback address=0x{:08X} (va=0x{:08X})", phys,
-                    lum_buf);
-      } else if (!g_bound_lum_warned.exchange(true, std::memory_order_relaxed)) {
-        REXLOG_WARN(
-            "[HDR] Failed to set gpu.xenos.readback_resolve_address (unpatched SDK?): {}",
-            res.error().GetDescription());
+      if (!g_readback_filter_suspended.load(std::memory_order_acquire)) {
+        auto res = REX_SETTINGS().SetText(rex::SettingLayer::kTitle,
+                                          "gpu.xenos.readback_resolve_address",
+                                          std::to_string(phys));
+        if (res) {
+          REXLOG_INFO("[HDR] Bound targeted resolve readback address=0x{:08X} (va=0x{:08X})", phys,
+                      lum_buf);
+        } else if (!g_bound_lum_warned.exchange(true, std::memory_order_relaxed)) {
+          REXLOG_WARN(
+              "[HDR] Failed to set gpu.xenos.readback_resolve_address (unpatched SDK?): {}",
+              res.error().GetDescription());
+        }
       }
     }
   }
@@ -311,11 +362,16 @@ void LogGraphicsStats() {
   std::lock_guard<std::mutex> lock(g_hdr_mutex);
   REXLOG_INFO(
       "[GFX] Stats: hdr_lum_stabilize={} calls={} rejected={} median_clamped={} last_lum={:.5f} "
-      "aspect_override={:.4f} proj_overrides={}",
+      "aspect_override={:.4f} proj_overrides={} custom_car_bakes={} custom_car_encodes={} "
+      "last_bake_rgb={} last_bake_dxt={}",
       g_hdr_lum_stabilize.load(std::memory_order_relaxed) ? 1 : 0, g_calls, g_rejected,
       g_median_clamped, g_last_out,
       g_aspect_ratio_override.load(std::memory_order_relaxed),
-      g_proj_aspect_overrides.load(std::memory_order_relaxed));
+      g_proj_aspect_overrides.load(std::memory_order_relaxed),
+      g_custom_car_bakes.load(std::memory_order_relaxed),
+      g_custom_car_encodes_done.load(std::memory_order_relaxed),
+      g_custom_car_last_nonzero_rgb.load(std::memory_order_relaxed),
+      g_custom_car_last_nonzero_dxt.load(std::memory_order_relaxed));
 }
 
 }  // namespace n09
@@ -371,4 +427,86 @@ REX_HOOK_RAW(sub_82667220) {
     const float pixel_aspect = (16.0f / 9.0f) / target_aspect;
     REX_STORE_U32(obj + 140u, std::bit_cast<u32>(pixel_aspect));
   }
+}
+
+// ============================================================================
+// Paint Booth Custom Car Baking Hooks (CustomCarBakeObj)
+// - sub_825CD948: CustomCarBakeObj::OnRenderEvent (15-pass SCRAPE bake FSM)
+// - sub_825BD440: CustomCarBakeObj::StartDxtEncode (untile + launch DxtEncoder)
+// - sub_825BD5D0: CustomCarBakeObj::FinishDxtEncode (unlock + free untiled buf)
+// ============================================================================
+
+REX_HOOK_RAW(sub_825CD948) {
+  const u32 bake_obj = ctx.r3.u32;
+  const u32 event_id = ctx.r4.u32;
+  __imp__sub_825CD948(ctx, base);
+  if (event_id == 0x4E4F524Du && bake_obj != 0u) {
+    const u32 param_obj = REX_LOAD_U32(bake_obj + 156u);
+    const u32 val_ptr = (param_obj != 0u) ? REX_LOAD_U32(param_obj + 76u) : 0u;
+    const bool bake_active = (val_ptr != 0u) && (REX_LOAD_U8(val_ptr) != 0u);
+    const bool is_encoding = (REX_LOAD_U8(bake_obj + 124u) != 0u);
+    if (bake_active || is_encoding) {
+      g_custom_car_bake_grace.store(12, std::memory_order_relaxed);
+      SetReadbackFilterSuspended(true);
+    }
+  }
+}
+
+REX_HOOK_RAW(sub_825BD440) {
+  const u32 bake_obj = ctx.r3.u32;
+  g_custom_car_bake_grace.store(12, std::memory_order_relaxed);
+  SetReadbackFilterSuspended(true);
+  __imp__sub_825BD440(ctx, base);
+  if (bake_obj != 0u) {
+    const u32 untiled_va = REX_LOAD_U32(bake_obj + 116u);
+    const u32 dxt_dst_va = REX_LOAD_U32(bake_obj + 128u);
+    u32 nonzero_any = 0u;
+    u32 nonzero_rgb = 0u;
+    u32 first_nz = 0u;
+    if (untiled_va != 0u) {
+      for (u32 i = 0u; i < 4096u; ++i) {
+        const u32 px = REX_LOAD_U32(untiled_va + i * 1024u);
+        if (px != 0u) {
+          if (nonzero_any == 0u) {
+            first_nz = px;
+          }
+          ++nonzero_any;
+          if ((px & 0x00FFFFFFu) != 0u) {
+            ++nonzero_rgb;
+          }
+        }
+      }
+    }
+    const u64 n = g_custom_car_bakes.fetch_add(1, std::memory_order_relaxed) + 1u;
+    g_custom_car_last_nonzero_rgb.store(nonzero_rgb, std::memory_order_relaxed);
+    REXLOG_INFO(
+        "[GFX] CustomCarBakeObj::StartDxtEncode #{} untiled=0x{:08X} dxt_dst=0x{:08X} "
+        "nonzero_rgb={}/4096 nonzero_any={}/4096 first_nz=0x{:08X}",
+        n, untiled_va, dxt_dst_va, nonzero_rgb, nonzero_any, first_nz);
+  }
+}
+
+REX_HOOK_RAW(sub_825BD5D0) {
+  const u32 bake_obj = ctx.r3.u32;
+  const u32 dxt_dst_va = (bake_obj != 0u) ? REX_LOAD_U32(bake_obj + 128u) : 0u;
+  u32 nonzero_dxt = 0u;
+  u32 first_dxt = 0u;
+  if (dxt_dst_va != 0u) {
+    for (u32 i = 0u; i < 1024u; ++i) {
+      const u32 w = REX_LOAD_U32(dxt_dst_va + i * 512u);
+      if (w != 0u) {
+        if (nonzero_dxt == 0u) {
+          first_dxt = w;
+        }
+        ++nonzero_dxt;
+      }
+    }
+  }
+  __imp__sub_825BD5D0(ctx, base);
+  const u64 n = g_custom_car_encodes_done.fetch_add(1, std::memory_order_relaxed) + 1u;
+  g_custom_car_last_nonzero_dxt.store(nonzero_dxt, std::memory_order_relaxed);
+  REXLOG_INFO(
+      "[GFX] CustomCarBakeObj::FinishDxtEncode #{} dxt_dst=0x{:08X} nonzero_dxt={}/1024 "
+      "first_dxt=0x{:08X}",
+      n, dxt_dst_va, nonzero_dxt, first_dxt);
 }

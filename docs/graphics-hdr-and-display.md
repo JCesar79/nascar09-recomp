@@ -1,6 +1,6 @@
 # Graphics, Adaptive HDR & Display Hooks
 
-This guide documents NASCAR 09's Xenos GPU configuration, adaptive HDR luminance stabilization, the targeted SDK resolve-readback patch, Hor+ aspect-ratio and HUD scaling, resolution scaling limits, and the native EA Apt *Quit to Desktop* menu integration.
+This guide documents NASCAR 09's Xenos GPU configuration, adaptive HDR luminance stabilization, the targeted SDK resolve-readback patch, Paint Booth custom car baking, Hor+ aspect-ratio and HUD scaling, resolution scaling limits, and the native EA Apt *Quit to Desktop* menu integration.
 
 ---
 
@@ -53,7 +53,37 @@ At runtime, `sub_825BDD50` dynamically binds the luminance buffer's physical add
 
 ---
 
-## 4. `tzcnt` Dirty-State Bitmask Flush (`sub_825663E8`)
+## 4. Paint Booth Custom Car Baking (`CustomCarBakeObj`)
+
+Located in [`src/gpu/graphics_hooks.cpp`](../src/gpu/graphics_hooks.cpp).
+
+### How Retail Baking Works
+
+Custom cars created or edited in the Paint Booth are baked by `CustomCarBakeObj` using a multi-pass CPU readback pipeline:
+
+1. **`sub_825CD948` (`CustomCarBakeObj::OnRenderEvent`, `'NORM'` event `0x4E4F524D`):** Compares the car recipe revision against `*(bake_obj+184)` and early-outs during normal racing. When dirty, it runs a **15-pass state machine** (`layer_id = 0..14`), setting SCRAPE boolean parameter `CustomCarBake` (`*(u8*)(*(u32*)(*(u32*)(bake_obj+156)+76))`) to `1` while SCRAPE renders each decal/paint/number/sponsor layer into EDRAM and resolves the result to `BakedTexture` (`*(bake_obj+172)`, `1024×1024` tiled `A8R8G8B8`, Xenos `ColorFormat::k_8_8_8_8`).
+2. **Pass 15 (`loc_825CEF5C` → `sub_825BD440`, `StartDxtEncode`):** Drains the GPU (`sub_82561C38` / `D3DDevice_BlockUntilIdle`), unbinds all 16 samplers (`sub_82562B38`), locks `BakedTexture`, untiles it to linear RAM via `sub_82799BB0` (`XGUntileSurfaceToLinear`, 4 MB buffer stored at `*(bake_obj+116)`), and launches the async `DxtEncoder` (`sub_828F3AB0` / `sub_828F3BB8`) to compress 512 KB of DXT1 into `CustomCarCompressedTexture` (`*(bake_obj+128)`).
+3. **`sub_825BD5D0` (`FinishDxtEncode`):** Once `DxtEncoder` completes (`sub_828F3BB0` returns non-zero), unlocks both textures, frees `"CustomCarBakeObj::Untiled"`, and increments the completion counter at `*(bake_obj+192)`. Profile persistence copies the compressed DXT1 texture via `sub_8232FA80`.
+
+### Why It Breaks Under Disabled or Filtered Readback
+
+When resolve readbacks are disabled (`readback_resolve = "none"`) or strictly filtered to `k_32_FLOAT` (`36`) for HDR luminance, `BakedTexture` (`k_8_8_8_8`) is never copied back from GPU to guest RAM. `XGUntileSurfaceToLinear` and `DxtEncoder` then compress blank or stale memory, so custom cars fail to render properly.
+
+### Dynamic Filter Suspension Fix
+
+Three hooks temporarily lift the targeted HDR readback filter only while a custom car is actively baking:
+
+- **`sub_825CD948` (`CustomCarBakeObj::OnRenderEvent`):** After each `'NORM'` pass, checks `CustomCarBake` and `m_isEncoding` (`*(bake_obj+124)`). While either is active, refreshes a 12-frame grace counter and calls `SetReadbackFilterSuspended(true)`, setting `gpu.xenos.readback_resolve_address = "0"` and `gpu.xenos.readback_resolve_format = "-1"`.
+- **`sub_825BD440` (`CustomCarBakeObj::StartDxtEncode`):** Keeps the filter suspended across the GPU flush/untile and samples 4,096 pixels of the untiled RGB buffer for telemetry (`nonzero_rgb`, `nonzero_any`, `first_nz`).
+- **`sub_825BD5D0` (`CustomCarBakeObj::FinishDxtEncode`):** Samples 1,024 dwords of the compressed DXT1 output before unlocking (`nonzero_dxt`, `first_dxt`).
+
+Once baking ends, `sub_825BDD50` counts down the 12-frame grace window and restores `gpu.xenos.readback_resolve_format = "36"` plus the tracked HDR luminance physical address — keeping zero extra readback overhead during normal racing. Verified across 5 consecutive live bakes (`3,925–4,036 / 4,096` non-zero sampled RGB pixels, `1,024 / 1,024` non-zero sampled DXT1 dwords, `0` rejected HDR frames across `37,363` calls).
+
+> **Note — Driver Profile Avatar:** When editing custom driver info, the Xbox gamerpic avatar appears solid white because ReXGlue SDK's `XamReadTileToTexture` fills the tile buffer with `0xFF`. Custom username and avatar selection is earmarked for the planned standalone launcher.
+
+---
+
+## 5. `tzcnt` Dirty-State Bitmask Flush (`sub_825663E8`)
 
 Located in [`src/gpu/graphics_hooks.cpp`](../src/gpu/graphics_hooks.cpp). Toggle: `nascar09.native_crt_math`.
 
@@ -61,7 +91,7 @@ Located in [`src/gpu/graphics_hooks.cpp`](../src/gpu/graphics_hooks.cpp). Toggle
 
 ---
 
-## 5. Hor+ Aspect Ratio & HUD Scaling (`nascar09.aspect_ratio`)
+## 6. Hor+ Aspect Ratio & HUD Scaling (`nascar09.aspect_ratio`)
 
 Located in [`src/gpu/graphics_hooks.cpp`](../src/gpu/graphics_hooks.cpp). Setting: `nascar09.aspect_ratio` (default `"auto"`, accepts `auto`, `stretch`, `4:3`, `5:4`, `3:2`, `16:10`, `16:9`, `21:9`, `32:9`, or custom `W:H` / float in `[1.0, 4.0]`).
 
@@ -73,7 +103,7 @@ When set to `"auto"`, `OnTitleLaunch` inspects `ui.aspect_ratio` and ignores `"s
 
 ---
 
-## 6. Resolution Scaling Notes
+## 7. Resolution Scaling Notes
 
 Validated using `gpu.resolution_scale_x` / `gpu.resolution_scale_y` on a **4 GB GTX 1050 Ti**:
 
@@ -82,7 +112,7 @@ Validated using `gpu.resolution_scale_x` / `gpu.resolution_scale_y` on a **4 GB 
 
 ---
 
-## 7. Native EA Apt Main Menu *Quit to Desktop* (`nascar09.apt_quit_menu`)
+## 8. Native EA Apt Main Menu *Quit to Desktop* (`nascar09.apt_quit_menu`)
 
 Setting: `nascar09.apt_quit_menu` (default `true`).
 

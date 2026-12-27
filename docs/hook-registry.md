@@ -1,6 +1,6 @@
 # Hook Registry & Guest Address Reference
 
-Mechanically verified inventory of all **111 hooks** (`105 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) registered across `src/`.
+Mechanically verified inventory of all **114 hooks** (`108 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) registered across `src/`.
 
 ---
 
@@ -13,9 +13,9 @@ Mechanically verified inventory of all **111 hooks** (`105 REX_HOOK_RAW` + `6 RE
 | `src/audio/rwac_codecs_native.cpp` | 20 | 0 | **20** |
 | `src/io/native_inflate_hooks.cpp` | 8 | 0 | **8** |
 | `src/input/input_hooks.cpp` | 8 | 0 | **8** |
-| `src/gpu/graphics_hooks.cpp` | 5 | 0 | **5** |
+| `src/gpu/graphics_hooks.cpp` | 8 | 0 | **8** |
 | `src/video/native_vp6_hooks.cpp` | 4 | 0 | **4** |
-| **Total** | **105** | **6** | **111** |
+| **Total** | **108** | **6** | **114** |
 
 ---
 
@@ -158,15 +158,18 @@ All gated by `nascar09.native_rwac_dsp`.
 
 ---
 
-## `src/gpu/graphics_hooks.cpp` (5)
+## `src/gpu/graphics_hooks.cpp` (8)
 
 | Guest Address | Role | Toggle |
 | :--- | :--- | :--- |
-| `sub_825BDD50` | AVX2 `FastLogx8` HDR luminance reduction + targeted address bind | `hdr_lum_stabilize`, `targeted_hdr_readback` |
+| `sub_825BDD50` | AVX2 `FastLogx8` HDR luminance reduction + targeted address bind + bake grace restore | `hdr_lum_stabilize`, `targeted_hdr_readback` |
 | `sub_825663E8` | `tzcnt` dirty-state bitmask flush (bits `1..42`) | `native_crt_math` |
 | `sub_8259C9B0` | Universal 3D camera Hor+ projection scaling | `aspect_ratio` |
 | `sub_823FEB48` | EA Apt UI `SetAspectRatio(float)` | `aspect_ratio` |
 | `sub_82667220` | VP6 pixel-aspect setup | `aspect_ratio` |
+| `sub_825CD948` | `CustomCarBakeObj::OnRenderEvent` (15-pass SCRAPE bake FSM; suspends targeted HDR readback filter while active) | always on (`targeted_hdr_readback` restore) |
+| `sub_825BD440` | `CustomCarBakeObj::StartDxtEncode` (`BakedTexture` untile + async `DxtEncoder` launch + RGB sample telemetry) | always on |
+| `sub_825BD5D0` | `CustomCarBakeObj::FinishDxtEncode` (unlock textures + DXT1 sample telemetry) | always on |
 
 ---
 

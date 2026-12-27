@@ -15,9 +15,9 @@ A Windows x86-64 static recompilation of **NASCAR 09** (Xbox 360, Title ID `4541
 | **Native CPU & Media Lifts** | Complete | Native x86-64 CRT/string/math (24 leaf hooks), SSE/FMA 3×4 affine matrix multiply (`sub_82382108`), `tzcnt` dirty-state bitmask flush (`sub_825663E8`), AVX2 `FastLogx8` HDR luminance reduction (`sub_825BDD50`), EA RefPack/QFS & zlib inflate, EA VP6 video decoder (smooth 720p/368p FMVs), and AVX2/FMA RenderWare Audio Core (RWAC) DSP & codec kernels (incl. IMDCT overlap-add `sub_8264D278` and IIR filter `sub_8260DF98`), compiled with `-march=x86-64-v3`. |
 | **Threading & Frame Pacing** | Complete | Monotonic QPC clock, high-resolution waitable-timer frame pacing, Win32 `WaitOnAddress` Job Manager workers, adaptive D3D GPU-fence wait, `_mm_pause` in PPC `db16cyc` spin loops, `EA::Thread::Mutex` fast path, `OnLoad` thread priority demotion, decoupled `RenderLoop` high/unlocked FPS (`nascar09.render_fps`) with D3D9 `PresentationInterval` override, and same-thread 60 Hz EA Apt / HUD UI mid-tick pacing (`nascar09.ui_60fps`) while keeping `SimulationLoop` at retail 30 Hz. |
 | **Runtime Stability Fixes** | Complete | Writable `cache:` partition mount (fixes track-entry hangs and replay cache writes), `ResourceTable` & Time-of-Day thread-safety guards, atomic RNA refcounting with pinned-shader teardown protection (fixes main-menu return crash on `PIT_CREW_TOOLS`), finite-timeout mutex delegation, and `pmodel_error.txt` open-storm suppression. |
-| **Graphics & Adaptive HDR** | Complete | ReXGlue Xenos GPU backend (D3D12 RTV default; Vulkan FBO supported). A targeted `R32_FLOAT` luminance-only resolve readback patch delivers retail-accurate Xbox 360 daytime adaptive HDR, nighttime lighting, and garage rendering without full-frame readback stalls. |
+| **Graphics & Adaptive HDR** | Complete | ReXGlue Xenos GPU backend (D3D12 RTV default; Vulkan FBO supported). A targeted `R32_FLOAT` luminance-only resolve readback patch delivers retail-accurate Xbox 360 daytime adaptive HDR, nighttime lighting, and garage rendering without full-frame readback stalls. Dynamic Paint Booth filter suspension (`CustomCarBakeObj`) lets custom liveries bake, save, and render cleanly in Paint Booth, Garage, and on-track with zero racing overhead. |
 | **Audio & Input** | Working | Stable 48 kHz audio output via SDL3 WASAPI and full Xbox 360 controller, keyboard, and racing wheel input with native driving-pipeline presets and per-axis steering/throttle/brake/vibration tuning (`src/input/input_hooks.cpp`). |
-| **PC QoL & Release Polish** | In Progress | Decoupled 60+ / unlocked render FPS, 60 Hz EA Apt UI, Hor+ widescreen/ultrawide/4:3 aspect-ratio & HUD scaling (`nascar09.aspect_ratio`), native EA Apt Main Menu *Quit to Desktop* hook (`nascar09.apt_quit_menu`), validated `2×2` (`1440p`) and `3×3` (`4K`, with `native_2x_msaa = false` on 4 GB GPUs) resolution scaling, and complete controller/wheel presets implemented. Standalone setup/settings launcher, ahead-of-time shader pre-compilation, full mode soak testing, and cross-GPU verification remain planned. |
+| **PC QoL & Release Polish** | In Progress | Decoupled 60+ / unlocked render FPS, 60 Hz EA Apt UI, Hor+ widescreen/ultrawide/4:3 aspect-ratio & HUD scaling (`nascar09.aspect_ratio`), native EA Apt Main Menu *Quit to Desktop* hook (`nascar09.apt_quit_menu`), validated `2×2` (`1440p`) and `3×3` (`4K`, with `native_2x_msaa = false` on 4 GB GPUs) resolution scaling, complete controller/wheel presets, and offline gameplay/mode soak testing implemented and verified. Standalone setup/settings launcher (incl. custom username/avatar), ahead-of-time shader pre-compilation, and cross-GPU verification remain planned. |
 
 ### Performance Snapshot
 
@@ -43,22 +43,22 @@ Measured on a **2-core / 4-thread CPU + NVIDIA GeForce GTX 1050 Ti (8 GB RAM)**:
 | `src/video/` | Native EA VP6 video decoder for smooth FMV playback (`native_vp6.cpp`, `vp6_tables.h`, `native_vp6_hooks.cpp`). |
 | `src/audio/` | Native AVX2/FMA RenderWare Audio Core (RWAC) DSP and codec kernels, including 72-float IMDCT overlap-add (`sub_8264D278`) and scalar IIR filter (`sub_8260DF98`) (`rwac_codecs_native.cpp`). |
 | `src/threading/` | PPC `db16cyc` spin-loop `_mm_pause` mid-ASM hooks (6 sites), QPC monotonic clock, high-resolution waitable-timer frame pacing, `EA::Thread::Mutex` infinite-lock fast path, Win32 `WaitOnAddress` Job Manager workers, adaptive D3D GPU-fence wait, D3D9 `PresentationInterval` override (`sub_827C7D18`), loop registration (`sub_822518C8`, `sub_82252DD8`, `sub_82252F78`), same-thread 60 Hz EA Apt / HUD mid-tick pacing (`sub_822EE788`, `sub_821F71C8`), and snapshot FPS telemetry (`sub_825ECE00`) (`threading_hooks.cpp`). |
-| `src/gpu/` | AVX2 `FastLogx8` native HDR luminance reduction/stabilization (`sub_825BDD50`), dynamic physical-address binding for targeted Xenos resolve readback, `tzcnt` dirty-state bitmask flush (`sub_825663E8`), Hor+ 3D camera projection scaling (`sub_8259C9B0`), EA Apt HUD aspect-ratio scaling (`sub_823FEB48`), and VP6 pixel-aspect override (`sub_82667220`) (`graphics_hooks.cpp`). |
+| `src/gpu/` | AVX2 `FastLogx8` native HDR luminance reduction/stabilization (`sub_825BDD50`), dynamic physical-address binding for targeted Xenos resolve readback, Paint Booth `CustomCarBakeObj` dynamic readback-filter suspension & telemetry (`sub_825CD948`, `sub_825BD440`, `sub_825BD5D0`), `tzcnt` dirty-state bitmask flush (`sub_825663E8`), Hor+ 3D camera projection scaling (`sub_8259C9B0`), EA Apt HUD aspect-ratio scaling (`sub_823FEB48`), and VP6 pixel-aspect override (`sub_82667220`) (`graphics_hooks.cpp`). |
 | `src/input/` | Native driving-pipeline controller and racing wheel presets: passive raw-stick capture (`sub_828C5E20`), wheel subtype & live `IsWheel` override (`sub_828C5E18`, `sub_8224D0F8`), non-destructive vibration scaling (`sub_828C5E30`), single-stage steering/throttle/brake shaping with internal curve neutralization (`sub_8224EED8`), and analog damper blending (`sub_8224A598`, `sub_8224A5F0`, `sub_8224A648`) (`input_hooks.cpp`). |
 | `patches/rexglue-sdk-v0.16.0-targeted-readback.patch` | Minimal SDK patch adding `gpu.xenos.readback_resolve_address` and `gpu.xenos.readback_resolve_format` filtering to both the D3D12 and Vulkan Xenos command processors. |
 | `scripts/profile_live.py` | Live Release sampling profiler with linker `.map` symbolization. |
 
 ## Technical Documentation
 
-Detailed technical write-ups covering the recompilation pipeline, reverse-engineered guest internals, and all **111** runtime hooks are maintained in [`docs/`](docs/README.md):
+Detailed technical write-ups covering the recompilation pipeline, reverse-engineered guest internals, and all **114** runtime hooks are maintained in [`docs/`](docs/README.md):
 
 - [Recompilation & Architecture](docs/recompilation-and-architecture.md) — Manifest, toolchain, `Nascar09App` lifecycle, lock-free settings mirrors, and profiling workflow.
 - [Native Subsystem Lifts](docs/native-subsystem-lifts.md) — CRT/math, AVX2 3×4 matrix multiply, EA RefPack & zlib inflate, On2 VP6.1 video, and RWAudioCore DSP/codecs.
 - [Threading & Frame Pacing](docs/threading-and-frame-pacing.md) — Spin-loop pauses, QPC clock, `WaitOnAddress` jobs, GPU-fence wait, decoupled high/unlocked FPS, and 60 Hz EA Apt / HUD pacing.
-- [Graphics, Adaptive HDR & Display](docs/graphics-hdr-and-display.md) — Native HDR luminance reduction, targeted `R32_FLOAT` SDK patch, Hor+ aspect-ratio/HUD scaling, resolution scaling, and EA Apt *Quit to Desktop*.
+- [Graphics, Adaptive HDR & Display](docs/graphics-hdr-and-display.md) — Native HDR luminance reduction, targeted `R32_FLOAT` SDK patch, Paint Booth custom car baking, Hor+ aspect-ratio/HUD scaling, resolution scaling, and EA Apt *Quit to Desktop*.
 - [Runtime Stability Fixes](docs/runtime-stability-fixes.md) — Root-cause fixes for `cache:` hangs, `OnLoad` races, pinned-shader teardown crashes, timed-mutex ticks, and `pmodel_error.txt` churn.
 - [Controller & Racing Wheel Pipeline](docs/controller-and-wheel-pipeline.md) — NASCAR 09's 4-layer input stack and the 8-hook native steering/throttle/brake/vibration pipeline.
-- [Hook Registry & Guest Addresses](docs/hook-registry.md) — Complete inventory of all 111 hooks (`105 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) and verified guest global addresses.
+- [Hook Registry & Guest Addresses](docs/hook-registry.md) — Complete inventory of all 114 hooks (`108 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) and verified guest global addresses.
 
 ---
 
@@ -66,12 +66,12 @@ Detailed technical write-ups covering the recompilation pipeline, reverse-engine
 
 What remains before a public release:
 
-- [ ] **Gameplay & Mode Soak Testing**
-  - End-to-end verification across Career / Chase for the Cup, Sprint Driver Challenges, Paint Booth, Pit Stops, Day/Night tracks, Replays, and Save/Load flows.
+- [x] **Gameplay & Mode Soak Testing**
+  - End-to-end offline verification complete across Paint Booth (custom car creation, DXT1 baking, Garage, and track), Career / Chase for the Cup, Sprint Driver Challenges, Own the Track, Season, Pit Stops, Day/Night tracks, Replays, and Save/Load flows (excluding Xbox LIVE online mode).
 - [ ] **Shader Pre-Compilation**
   - Investigate ahead-of-time shader translation and pipeline cache generation to eliminate first-run compilation hitching.
 - [ ] **Setup & Settings Launcher**
-  - Build a pre-launch GUI exposing graphics, audio, input, and native-lift settings alongside guided setup for user-supplied game dumps.
+  - Build a pre-launch GUI exposing graphics, audio, input, and native-lift settings alongside guided setup for user-supplied game dumps and custom profile username/gamerpic avatar selection (replacing the ReXGlue SDK's white `XamReadTileToTexture` placeholder shown when editing custom driver info).
 - [ ] **PC Quality-of-Life Enhancements**
   - [x] Decoupled 60+ / unlocked render FPS (`nascar09.render_fps`), D3D9 `PresentationInterval` override, snapshot interpolation, and decoupled 60 Hz EA Apt UI (`nascar09.ui_60fps`) with retail 30 Hz simulation.
   - [x] Resolution scaling validation (`2×2` / `1440p` with MSAA; `3×3` / `4K` with `native_2x_msaa = false` on 4 GB GPUs), Hor+ aspect-ratio & EA Apt HUD scaling (`nascar09.aspect_ratio`), native EA Apt *Quit to Desktop* menu hook (`nascar09.apt_quit_menu`), and native steering/throttle/brake/vibration controller & racing wheel presets (`nascar09.input_preset`).
