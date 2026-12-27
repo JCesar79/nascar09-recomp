@@ -1,16 +1,94 @@
 # NASCAR 09 (Xbox 360) — Static Recompilation
 
-A clean-slate static recompilation of **NASCAR 09** (Xbox 360, Title ID `45410845`, Media ID `1FD89D56`) built on **[ReXGlue SDK v0.16.0](https://docs.rexglue.com/)**, combining ahead-of-time PowerPC-to-C++ recompilation with profiling-driven native PC C++ subsystem lifting (`REX_HOOK` / `REX_DETOUR`, inspired by [F1_CE_PS3](https://github.com/JCesar79/F1_CE_PS3)).
+A Windows x86-64 static recompilation of **NASCAR 09** (Xbox 360, Title ID `45410845`, Media ID `1FD89D56`) built on **[ReXGlue SDK v0.16.0](https://docs.rexglue.com/)**. The project combines ahead-of-time PowerPC-to-C++ recompilation with profiling-driven native x86-64 C++ subsystem lifts (`REX_HOOK_RAW` / `REX_MIDASM_HOOK`), inspired by [F1_CE_PS3](https://github.com/JCesar79/F1_CE_PS3).
 
-> **No game data is included.** This repository contains only project configuration, build scripts, hooks, and native C++ replacements. You must supply your own legally dumped Xbox 360 copy of NASCAR 09.
+> [!IMPORTANT]
+> **No copyrighted game data is included.** This repository contains only project configuration, build scripts, runtime hooks, SDK patches, and native C++ subsystem replacements. You must supply your own legally dumped Xbox 360 copy of *NASCAR 09*.
 
-## Status
+---
 
-- **Phase 0:** ReXGlue SDK `v0.16.0` setup, project scaffold, and private repository initialization.
-- **Phase 1:** Baseline codegen, Release build, boot check, and graphics parity verification (Garage, Daytime Adaptive HDR, Nighttime).
-- **Phase 2 (Planned):** Port verified Tier-1 native C++ lifts (CRT/math, RefPack/EA zlib inflate, EA VP6 video decoder, RenderWare Audio Core codecs).
-- **Phase 3 (Planned):** Audio pacing verification and optional native event-driven WASAPI `IAudioDriver`.
-- **Phase 4 (Planned):** Tracy-guided Tier-2 native C++ lifting of hot Xenon subsystems (transforms/skinning, culling, physics/AI, UI hot paths).
+## Project Progress
+
+| Area | Status | Details |
+| :--- | :--- | :--- |
+| **Core Recompilation & Boot** | Complete | Full static PPC→C++ recompilation of `default.xex`. Boots cleanly to the title screen, main-menu garage, quick race, full 43-car grids, and race-to-menu round-trips. |
+| **Native CPU & Media Lifts** | Complete | Native x86-64 CRT/string/math (24 leaf hooks), EA RefPack/QFS & zlib inflate, EA VP6 video decoder (smooth 720p/368p FMVs), and AVX2/FMA RenderWare Audio Core (RWAC) DSP & codec kernels, compiled with `-march=x86-64-v3`. |
+| **Threading & Frame Pacing** | Complete | Monotonic QPC clock, high-resolution waitable-timer frame pacing, Win32 `WaitOnAddress` Job Manager workers, adaptive D3D GPU-fence wait, `_mm_pause` in PPC `db16cyc` spin loops, `EA::Thread::Mutex` fast path, and `OnLoad` thread priority demotion. |
+| **Runtime Stability Fixes** | Complete | Writable `cache:` partition mount (fixes track-entry hangs and replay cache writes), `ResourceTable` & Time-of-Day thread-safety guards, atomic RNA refcounting with pinned-shader teardown protection (fixes main-menu return crash on `PIT_CREW_TOOLS`), finite-timeout mutex delegation, and `pmodel_error.txt` open-storm suppression. |
+| **Graphics & Adaptive HDR** | Complete | ReXGlue Xenos GPU backend (D3D12 RTV default; Vulkan FBO supported). A targeted `R32_FLOAT` luminance-only resolve readback patch delivers retail-accurate Xbox 360 daytime adaptive HDR, nighttime lighting, and garage rendering without full-frame readback stalls. |
+| **Audio & Input** | Working | Stable 48 kHz audio output via SDL3 WASAPI and full Xbox 360 controller / keyboard input via SDL3 HID. |
+| **PC QoL & Release Polish** | Planned | Standalone setup/settings launcher, ahead-of-time shader pre-compilation, 60+ FPS / resolution-scaling polish, full mode soak testing, and multi-GPU verification. |
+
+### Performance Snapshot
+
+On a full **43-car Michigan Day** race grid with `gpu.xenos.readback_resolve = full` (filtered via the targeted HDR readback patch to the single `320×180` `R32_FLOAT` HDR luminance texture), the game holds a locked **30 FPS** at roughly **40% CPU** and **80% GPU** utilization, with stable audio, smooth VP6 video playback, and retail-accurate Xbox 360 lighting.
+
+---
+
+## Architecture & Native Lifts
+
+| Path | Responsibility |
+| :--- | :--- |
+| `src/main.cpp` | `TitleApp` entrypoint, title-layer GPU defaults (`render_target_path=rtv`, `readback_resolve=full`, `readback_resolve_format=36`), writable `cache:` partition mount, and startup/shutdown diagnostics. |
+| `src/n09_settings.h` | Defines the `nascar09.*` runtime settings and lock-free atomic mirrors for hot-path hooks. |
+| `src/nascar09_hooks.cpp` | Leaf CRT/string/math hooks (24 functions), `ResourceTable` & Time-of-Day mutex/bounds guards, atomic big-endian RNA `AddRef`/`Release` (`sub_82560C08`, `sub_82560C18`, `sub_821E69E8`), pinned-shader teardown protection (`sub_821ED2D8`, `sub_8259FFE0`), `SyncResolveRnaShader` `errorMissing` safety fallback (`sub_821E75A8`), and `pmodel_error.txt` suppression. |
+| `src/io/` | Native EA RefPack/QFS and zlib decompression replacing `rw::core::codec::ZlibInflate` and libpng zlib (`native_inflate.cpp`, `native_inflate_hooks.cpp`). |
+| `src/video/` | Native EA VP6 video decoder for smooth FMV playback (`native_vp6.cpp`, `vp6_tables.h`, `native_vp6_hooks.cpp`). |
+| `src/audio/` | Native AVX2/FMA RenderWare Audio Core (RWAC) DSP and codec kernels (`rwac_codecs_native.cpp`). |
+| `src/threading/` | PPC `db16cyc` spin-loop `_mm_pause` mid-ASM hooks (6 sites), QPC monotonic clock, high-resolution waitable-timer frame pacing, `EA::Thread::Mutex` infinite-lock fast path, Win32 `WaitOnAddress` Job Manager workers, and adaptive D3D GPU-fence wait (`threading_hooks.cpp`). |
+| `src/gpu/` | Native HDR luminance reduction/stabilization (`sub_825BDD50`) and dynamic physical-address binding for targeted Xenos resolve readback (`graphics_hooks.cpp`). |
+| `patches/rexglue-sdk-v0.16.0-targeted-readback.patch` | Minimal SDK patch adding `gpu.xenos.readback_resolve_address` and `gpu.xenos.readback_resolve_format` filtering to both the D3D12 and Vulkan Xenos command processors. |
+| `scripts/profile_live.py` | Live Release sampling profiler with linker `.map` symbolization. |
+
+---
+
+## Roadmap
+
+What remains before a public release:
+
+- [ ] **Gameplay & Mode Soak Testing**
+  - End-to-end verification across Career / Chase for the Cup, Sprint Driver Challenges, Paint Booth, Pit Stops, Day/Night tracks, Replays, and Save/Load flows.
+- [ ] **Shader Pre-Compilation**
+  - Investigate ahead-of-time shader translation and pipeline cache generation to eliminate first-run compilation hitching.
+- [ ] **Setup & Settings Launcher**
+  - Build a pre-launch GUI exposing graphics, audio, input, and native-lift settings alongside guided setup for user-supplied game dumps.
+- [ ] **PC Quality-of-Life Enhancements**
+  - Investigate higher / unlocked frame rates (60+ FPS timestep and physics behavior), validate resolution scaling, polish HUD/aspect-ratio scaling, and add racing wheel / controller presets.
+- [ ] **Release Packaging & Cross-GPU Testing**
+  - Automate building with the targeted HDR SDK patch and verify behavior across NVIDIA, AMD, and Intel GPUs on both D3D12 and Vulkan.
+
+---
+
+## Runtime Settings
+
+### `nascar09.*` Hooks & Features
+
+All project settings default to `true` and are registered in `src/n09_settings.h`:
+
+| Setting | Default | Locked In-Game | Description |
+| :--- | :---: | :---: | :--- |
+| `nascar09.native_crt_math` | `true` | No | Use native x86-64 CRT, memory, string, and math hooks. |
+| `nascar09.native_inflate` | `true` | No | Use native EA RefPack/QFS and zlib inflate. |
+| `nascar09.native_vp6` | `true` | No | Use native EA VP6 video decoder. |
+| `nascar09.native_rwac_dsp` | `true` | No | Use native AVX2/FMA RWAudioCore DSP and codec kernels. |
+| `nascar09.spin_pauses` | `true` | No | Emit `_mm_pause` in PPC `db16cyc` spin loops and enable adaptive GPU-fence wait. |
+| `nascar09.smart_frame_wait` | `true` | No | Use high-resolution waitable timer in `FixedTimestepThread::IsReadyToStep`. |
+| `nascar09.native_threading` | `true` | Yes | Use native `EA::Thread` mutex fast path, adaptive yield, QPC clock, and `OnLoad` priority demotion. |
+| `nascar09.native_job_sync` | `true` | Yes | Use Win32 `WaitOnAddress` for Job Manager worker threads. |
+| `nascar09.hdr_lum_stabilize` | `true` | No | Stabilize native HDR luminance readback (temporal median + invalid-frame rejection). |
+| `nascar09.targeted_hdr_readback` | `true` | No | Dynamically bind `gpu.xenos.readback_resolve_address` to the HDR luminance texture. |
+
+### Title-Layer GPU Defaults (`src/main.cpp`)
+
+Applied at the `kTitle` configuration layer (overridable by user config/CLI):
+
+| Setting | Title Default | Purpose |
+| :--- | :---: | :--- |
+| `gpu.d3d12.render_target_path` | `"rtv"` | Reliable, high-performance D3D12 render target path. |
+| `gpu.xenos.readback_resolve` | `"full"` | Retail-accurate same-frame adaptive HDR luminance readback. |
+| `gpu.xenos.readback_resolve_format` | `36` | Filters resolve readback to `ColorFormat::k_32_FLOAT` (HDR luminance target) when using the patched SDK. |
+
+---
 
 ## Requirements (Windows)
 
@@ -19,11 +97,11 @@ A clean-slate static recompilation of **NASCAR 09** (Xbox 360, Title ID `4541084
 - **Windows 10/11 SDK** (includes `fxc.exe` / `dxc.exe`)
 - **[ReXGlue SDK v0.16.0](https://github.com/rexglue/rexglue-sdk/releases/tag/v0.16.0)** (`rexglue-sdk-0.16.0-win-amd64.zip`)
 
-## Building
+## Building & Running
 
-1. Extract `rexglue-sdk-0.16.0-win-amd64.zip` and update `scripts/env.ps1` if your SDK or Visual Studio paths differ.
-2. Place (or junction) your own extracted NASCAR 09 game files in `assets/` so that `assets/default.xex` exists.
-3. From PowerShell:
+1. Extract `rexglue-sdk-0.16.0-win-amd64.zip` and update `scripts/env.ps1` if your SDK, Visual Studio, or Windows SDK paths differ.
+2. Place (or junction) your own extracted *NASCAR 09* game files in `assets/` so that `assets/default.xex` exists.
+3. Configure and build Release from PowerShell:
 
 ```powershell
 . .\scripts\env.ps1
@@ -34,6 +112,20 @@ cmake --build H:\recomp\n09_rexglue\build --config Release -j 2
 ```
 
 *(Adjust `-j` to match your CPU thread count; `-j 2` is tuned for 2C/4T machines with 8 GB RAM.)*
+
+4. Launch with your extracted game data root:
+
+```powershell
+H:\recomp\n09_rexglue\build\Release\nascar09.exe --game_data_root="<path-to-game-files>"
+```
+
+### Optional (Recommended): Targeted HDR Readback SDK Patch
+
+The repository includes [`patches/rexglue-sdk-v0.16.0-targeted-readback.patch`](patches/rexglue-sdk-v0.16.0-targeted-readback.patch) for **ReXGlue SDK v0.16.0**. Applying it and rebuilding `rexgpu-xenos-d3d12.dll` and `rexgpu-xenos-vulkan.dll` restricts `readback_resolve = full` strictly to the single `R32_FLOAT` HDR luminance texture, maintaining locked 30 FPS with retail-accurate HDR lighting.
+
+Unpatched SDK binaries still run cleanly (the HDR hook logs a one-time warning when setting `gpu.xenos.readback_resolve_address` fails and falls back to unfiltered readback).
+
+---
 
 ## Legal & Assets Notice
 
@@ -46,7 +138,7 @@ This project is developed with extensive assistance from AI coding tools—speci
 
 - Reverse engineering analysis and function identification notes
 - Build system, toolchain, and manifest configuration
-- Authoring and refactoring hooks (`REX_HOOK` / `REX_DETOUR`) and native C++ subsystem lifts
+- Authoring and refactoring hooks (`REX_HOOK_RAW` / `REX_MIDASM_HOOK`) and native C++ subsystem lifts
 - Debugging runtime, audio, and graphics issues against original Xbox 360 hardware captures
 - Documentation and repository scaffolding
 
