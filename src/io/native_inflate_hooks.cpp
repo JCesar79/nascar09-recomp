@@ -4,7 +4,9 @@
 #include "io/native_inflate.h"
 #include "n09_settings.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -15,8 +17,28 @@ namespace n09 {
 
 namespace {
 
+struct RwInflateStream {
+  std::unique_ptr<nascar09::io::NativeInflater> inflater;
+  bool is_apt_const = false;
+  bool checked_header = false;
+  u32 prev_out_end = 0;
+};
+
+struct AptLabelPatch {
+  const char* needle;
+  size_t needle_len;  // including trailing '\0'
+  const char* replacement;
+  size_t repl_len;    // excluding trailing '\0'
+};
+
+constexpr AptLabelPatch kAptQuitPatches[] = {
+    {"Xbox LIVE Marketplace", 22u, "Quit to Desktop", 15u},
+    {"XBOX Live Marketplace", 22u, "Quit to Desktop", 15u},
+    {"View Available Content", 23u, "Confirm Quit Game", 17u},
+};
+
 std::mutex g_inflate_mutex;
-std::unordered_map<u32, std::unique_ptr<nascar09::io::NativeInflater>> g_rw_inflaters;
+std::unordered_map<u32, RwInflateStream> g_rw_inflaters;
 std::unordered_map<u32, std::unique_ptr<nascar09::io::NativeInflater>> g_png_inflaters;
 
 std::atomic<u64> g_rw_begins{0};
@@ -26,13 +48,37 @@ std::atomic<u64> g_png_inits{0};
 std::atomic<u64> g_png_inflates{0};
 std::atomic<u64> g_refpack_calls{0};
 std::atomic<u64> g_refpack_bytes_out{0};
+std::atomic<u64> g_apt_quit_patches{0};
+
+void PatchAptQuitStrings(u8* buf, size_t len, u32 guest_base_va) {
+  for (const auto& patch : kAptQuitPatches) {
+    if (len < patch.needle_len) continue;
+    size_t pos = 0;
+    while (pos + patch.needle_len <= len) {
+      u8* hit = static_cast<u8*>(std::memchr(buf + pos, patch.needle[0], len - pos - patch.needle_len + 1));
+      if (!hit) break;
+      const size_t offset = static_cast<size_t>(hit - buf);
+      if (std::memcmp(hit, patch.needle, patch.needle_len) == 0) {
+        std::memset(hit, 0, patch.needle_len);
+        std::memcpy(hit, patch.replacement, std::min(patch.repl_len, patch.needle_len - 1u));
+        g_apt_quit_patches.fetch_add(1, std::memory_order_relaxed);
+        REXLOG_INFO("[APT] Patched Apt constant string '{}' -> '{}' (guest=0x{:08X})",
+                    patch.needle, patch.replacement,
+                    guest_base_va + static_cast<u32>(offset));
+        pos = offset + patch.needle_len;
+      } else {
+        pos = offset + 1u;
+      }
+    }
+  }
+}
 
 }  // namespace
 
 void LogIoStats() {
   REXLOG_INFO(
       "[IO] Stats: native_inflate={} rw_begins={} rw_inflates={} rw_out={} B "
-      "png_inits={} png_inflates={} refpack_calls={} refpack_out={} B",
+      "png_inits={} png_inflates={} refpack_calls={} refpack_out={} B apt_quit_patches={}",
       g_native_inflate.load(std::memory_order_relaxed) ? 1 : 0,
       g_rw_begins.load(std::memory_order_relaxed),
       g_rw_inflates.load(std::memory_order_relaxed),
@@ -40,7 +86,8 @@ void LogIoStats() {
       g_png_inits.load(std::memory_order_relaxed),
       g_png_inflates.load(std::memory_order_relaxed),
       g_refpack_calls.load(std::memory_order_relaxed),
-      g_refpack_bytes_out.load(std::memory_order_relaxed));
+      g_refpack_bytes_out.load(std::memory_order_relaxed),
+      g_apt_quit_patches.load(std::memory_order_relaxed));
 }
 
 }  // namespace n09
@@ -69,7 +116,7 @@ REX_HOOK_RAW(sub_8244A058) {
   inf->Init(15);
   {
     std::lock_guard<std::mutex> lock(n09::g_inflate_mutex);
-    n09::g_rw_inflaters[obj] = std::move(inf);
+    n09::g_rw_inflaters[obj] = n09::RwInflateStream{std::move(inf), false, false, 0u};
   }
   REX_STORE_U32(obj + 48u, obj);
   REX_STORE_U8(obj + 12u, 1u);
@@ -104,14 +151,20 @@ REX_HOOK_RAW(sub_8244A188) {
   }
 
   nascar09::io::NativeInflater* inf = nullptr;
+  bool checked_header = false;
+  bool is_apt_const = false;
+  u32 prev_out_end = 0;
   {
     std::lock_guard<std::mutex> lock(n09::g_inflate_mutex);
     auto& slot = n09::g_rw_inflaters[obj];
-    if (!slot) {
-      slot = std::make_unique<nascar09::io::NativeInflater>();
-      slot->Init(15);
+    if (!slot.inflater) {
+      slot.inflater = std::make_unique<nascar09::io::NativeInflater>();
+      slot.inflater->Init(15);
     }
-    inf = slot.get();
+    inf = slot.inflater.get();
+    checked_header = slot.checked_header;
+    is_apt_const = slot.is_apt_const;
+    prev_out_end = slot.prev_out_end;
   }
 
   const u32 next_in = REX_LOAD_U32(obj + 40u);
@@ -130,6 +183,33 @@ REX_HOOK_RAW(sub_8244A188) {
   u32 produced = 0;
   const int ret = inf->Inflate(REX_RAW_ADDR(next_in), avail_in, REX_RAW_ADDR(next_out), avail_out,
                                flush, &consumed, &produced);
+
+  if (produced > 0u && n09::g_apt_quit_menu.load(std::memory_order_relaxed)) {
+    u8* out_ptr = static_cast<u8*>(REX_RAW_ADDR(next_out));
+    if (!checked_header) {
+      checked_header = true;
+      if (produced >= 16u && std::memcmp(out_ptr, "Apt constant fil", 16u) == 0) {
+        is_apt_const = true;
+      }
+    }
+    if (is_apt_const) {
+      const u32 scan_start =
+          (prev_out_end == next_out && next_out >= 32u) ? (next_out - 32u) : next_out;
+      const u32 scan_end = next_out + produced;
+      if (scan_end > scan_start) {
+        n09::PatchAptQuitStrings(static_cast<u8*>(REX_RAW_ADDR(scan_start)),
+                                  static_cast<size_t>(scan_end - scan_start), scan_start);
+      }
+    }
+    prev_out_end = next_out + produced;
+    std::lock_guard<std::mutex> lock(n09::g_inflate_mutex);
+    auto it = n09::g_rw_inflaters.find(obj);
+    if (it != n09::g_rw_inflaters.end()) {
+      it->second.checked_header = checked_header;
+      it->second.is_apt_const = is_apt_const;
+      it->second.prev_out_end = prev_out_end;
+    }
+  }
 
   REX_STORE_U32(obj + 40u, next_in + consumed);
   REX_STORE_U32(obj + 20u, avail_in - consumed);

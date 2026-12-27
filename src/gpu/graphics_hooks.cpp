@@ -84,6 +84,9 @@ float g_hist[3] = {0.0f, 0.0f, 0.0f};
 float g_last_out = 0.0f;
 std::atomic<u32> g_bound_lum_phys{0};
 std::atomic<bool> g_bound_lum_warned{false};
+std::atomic<u32> g_apt_camera_va{0};
+std::atomic<f32> g_applied_apt_aspect{0.0f};
+std::atomic<u64> g_proj_aspect_overrides{0};
 
 inline float Median3(float a, float b, float c) noexcept {
   if (a > b) std::swap(a, b);
@@ -307,9 +310,65 @@ namespace n09 {
 void LogGraphicsStats() {
   std::lock_guard<std::mutex> lock(g_hdr_mutex);
   REXLOG_INFO(
-      "[GFX] Stats: hdr_lum_stabilize={} calls={} rejected={} median_clamped={} last_lum={:.5f}",
+      "[GFX] Stats: hdr_lum_stabilize={} calls={} rejected={} median_clamped={} last_lum={:.5f} "
+      "aspect_override={:.4f} proj_overrides={}",
       g_hdr_lum_stabilize.load(std::memory_order_relaxed) ? 1 : 0, g_calls, g_rejected,
-      g_median_clamped, g_last_out);
+      g_median_clamped, g_last_out,
+      g_aspect_ratio_override.load(std::memory_order_relaxed),
+      g_proj_aspect_overrides.load(std::memory_order_relaxed));
 }
 
 }  // namespace n09
+
+// ============================================================================
+// PC QoL Aspect Ratio & HUD Scaling Hooks
+// - sub_8259C9B0: Universal 3D camera submission (true Hor+ scaling)
+// - sub_823FEB48: EA Apt UI projection SetAspectRatio(float)
+// - sub_82667220: VP6 video player pixel aspect setup
+// ============================================================================
+
+REX_HOOK_RAW(sub_8259C9B0) {
+  const float target_aspect = n09::g_aspect_ratio_override.load(std::memory_order_relaxed);
+  const u32 bank = ctx.r3.u32;
+  const u32 slot = ctx.r4.u32;
+  const u32 is_ortho = ctx.r5.u32;
+  const float orig_aspect = static_cast<float>(ctx.f2.f64);
+  const bool apply = target_aspect > 0.5f && is_ortho == 0u && orig_aspect >= 1.25f &&
+                     orig_aspect <= 1.85f && std::fabs(target_aspect - orig_aspect) > 0.01f;
+  if (apply) {
+    ctx.f2.f64 = static_cast<double>(target_aspect);
+  }
+  __imp__sub_8259C9B0(ctx, base);
+  if (apply && bank != 0u) {
+    const u32 proj_dst = bank + slot * 160u + 224u;
+    const float m00 = std::bit_cast<float>(REX_LOAD_U32(proj_dst));
+    if (std::isfinite(m00) && m00 != 0.0f) {
+      REX_STORE_U32(proj_dst, std::bit_cast<u32>(m00 * (orig_aspect / target_aspect)));
+      g_proj_aspect_overrides.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+}
+
+REX_HOOK_RAW(sub_823FEB48) {
+  const u32 cam = ctx.r3.u32;
+  g_apt_camera_va.store(cam, std::memory_order_release);
+  const float target_aspect = n09::g_aspect_ratio_override.load(std::memory_order_relaxed);
+  if (target_aspect > 0.5f) {
+    ctx.f1.f64 = static_cast<double>(target_aspect);
+    const float prev = g_applied_apt_aspect.exchange(target_aspect, std::memory_order_relaxed);
+    if (std::fabs(prev - target_aspect) > 0.001f) {
+      REXLOG_INFO("[GFX] EA Apt UI aspect ratio set to {:.4f} (cam=0x{:08X})", target_aspect, cam);
+    }
+  }
+  REX_MUSTTAIL return __imp__sub_823FEB48(ctx, base);
+}
+
+REX_HOOK_RAW(sub_82667220) {
+  const u32 obj = ctx.r3.u32;
+  __imp__sub_82667220(ctx, base);
+  const float target_aspect = n09::g_aspect_ratio_override.load(std::memory_order_relaxed);
+  if (obj != 0u && target_aspect > 0.5f) {
+    const float pixel_aspect = (16.0f / 9.0f) / target_aspect;
+    REX_STORE_U32(obj + 140u, std::bit_cast<u32>(pixel_aspect));
+  }
+}

@@ -25,6 +25,7 @@ set(NASCAR09_HOST_SOURCES
   src/audio/rwac_codecs_native.cpp
   src/threading/threading_hooks.cpp
   src/gpu/graphics_hooks.cpp
+  src/input/input_hooks.cpp
 )
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.

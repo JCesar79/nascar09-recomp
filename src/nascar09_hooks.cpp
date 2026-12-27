@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <cwchar>
+#include <functional>
 #include <mutex>
 
 #if defined(__AVX2__) && defined(__FMA__)
@@ -27,6 +28,9 @@
 namespace {
 std::recursive_mutex g_res_table_mutex;
 std::recursive_mutex g_tod_mutex;
+std::mutex g_quit_mutex;
+std::function<void()> g_quit_cb;
+std::atomic<bool> g_quit_requested{false};
 thread_local bool t_in_shader_factory_unload = false;
 
 inline bool UseNativeCrtMath() noexcept {
@@ -561,6 +565,54 @@ REX_HOOK_RAW(sub_828D8E78) {
     return;
   }
   REX_MUSTTAIL return __imp__sub_828D8E78(ctx, base);
+}
+
+// ============================================================================
+// Native EA Apt UI Quit to Desktop Hook (sub_822DA588 / sub_82215118)
+// ============================================================================
+
+namespace n09 {
+
+void SetQuitCallback(std::function<void()> cb) {
+  std::lock_guard<std::mutex> lock(g_quit_mutex);
+  g_quit_cb = std::move(cb);
+  if (g_quit_cb) {
+    g_quit_requested.store(false, std::memory_order_relaxed);
+  }
+}
+
+void RequestCleanQuit() {
+  if (g_quit_requested.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+  std::function<void()> cb;
+  {
+    std::lock_guard<std::mutex> lock(g_quit_mutex);
+    cb = g_quit_cb;
+  }
+  if (cb) {
+    cb();
+  }
+}
+
+}  // namespace n09
+
+REX_HOOK_RAW(sub_822DA588) {  // Main Menu LaunchStore Apt callback
+  if (n09::g_apt_quit_menu.load(std::memory_order_relaxed)) {
+    REXLOG_INFO("[APT] Native UI Quit to Desktop selected (0x822DA588) — requesting clean shutdown");
+    n09::RequestCleanQuit();
+    return;
+  }
+  REX_MUSTTAIL return __imp__sub_822DA588(ctx, base);
+}
+
+REX_HOOK_RAW(sub_82215118) {  // ShowMarketplaceUI wrapper
+  if (n09::g_apt_quit_menu.load(std::memory_order_relaxed)) {
+    REXLOG_INFO("[APT] Native UI Quit to Desktop selected (0x82215118) — requesting clean shutdown");
+    n09::RequestCleanQuit();
+    return;
+  }
+  REX_MUSTTAIL return __imp__sub_82215118(ctx, base);
 }
 
 // ============================================================================

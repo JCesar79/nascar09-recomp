@@ -68,6 +68,19 @@ class Nascar09App : public rex::app::TitleApp {
       }
     }
 
+    n09::SetQuitCallback([this]() { this->RequestShutdown(); });
+
+    if (n09::g_aspect_ratio_auto.load(std::memory_order_relaxed)) {
+      f32 resolved = 0.0f;
+      if (auto ui_ar = REX_SETTINGS().Find("ui.aspect_ratio"); ui_ar && *ui_ar) {
+        const std::string text = (*ui_ar)->GetText();
+        if (!n09::EqualsIgnoreCase(text, "stretch") && !n09::EqualsIgnoreCase(text, "16:9")) {
+          resolved = n09::ParseFixedAspectRatio(text);
+        }
+      }
+      n09::g_aspect_ratio_override.store(resolved, std::memory_order_relaxed);
+    }
+
     REXLOG_INFO(
         "[N09] Phase 2 native hooks: crt_math={} inflate={} vp6={} rwac_dsp={}",
         n09::g_native_crt_math.load(std::memory_order_relaxed),
@@ -86,6 +99,15 @@ class Nascar09App : public rex::app::TitleApp {
         n09::g_targeted_hdr_readback.load(std::memory_order_relaxed),
         n09::g_render_fps.load(std::memory_order_relaxed),
         n09::g_ui_60fps.load(std::memory_order_relaxed));
+    REXLOG_INFO(
+        "[N09] PC QoL: apt_quit_menu={} aspect_ratio={} (override={:.4f}) input_preset={} "
+        "force_wheel={}",
+        n09::g_apt_quit_menu.load(std::memory_order_relaxed),
+        settings_.aspect_ratio.Get(),
+        n09::g_aspect_ratio_override.load(std::memory_order_relaxed),
+        n09::InputPresetName(
+            static_cast<n09::InputPreset>(n09::g_input_preset.load(std::memory_order_relaxed))),
+        n09::g_force_wheel_mode.load(std::memory_order_relaxed));
 
     {
       std::string batch;
@@ -120,11 +142,13 @@ class Nascar09App : public rex::app::TitleApp {
   }
 
   void OnTitleUnload(rex::kernel::TitleRuntime& title) override {
+    n09::SetQuitCallback({});
     n09::LogIoStats();
     n09::LogVideoStats();
     n09::LogAudioDspStats();
     n09::LogThreadingStats();
     n09::LogGraphicsStats();
+    n09::LogInputStats();
     TitleApp::OnTitleUnload(title);
   }
 

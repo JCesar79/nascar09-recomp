@@ -1,6 +1,6 @@
 # NASCAR 09 (Xbox 360) — Static Recompilation
 
-A Windows x86-64 static recompilation of **NASCAR 09** (Xbox 360, Title ID `45410845`, Media ID `1FD89D56`) built on **[ReXGlue SDK v0.16.0](https://docs.rexglue.com/)**. The project combines ahead-of-time PowerPC-to-C++ recompilation with profiling-driven native x86-64 C++ subsystem lifts (`REX_HOOK_RAW` / `REX_MIDASM_HOOK`), inspired by [F1_CE_PS3](https://github.com/JCesar79/F1_CE_PS3).
+A Windows x86-64 static recompilation of **NASCAR 09** (Xbox 360, Title ID `45410845`, Media ID `1FD89D56`) built on **[ReXGlue SDK v0.16.0](https://docs.rexglue.com/)**. The project combines ahead-of-time PowerPC-to-C++ recompilation with profiling-driven native x86-64 C++ subsystem lifts (`REX_HOOK_RAW` / `REX_MIDASM_HOOK`), inspired by [F1_CE_PS3](https://github.com/mauricristiano95-hub/F1_CE_PS3).
 
 > [!IMPORTANT]
 > **No copyrighted game data is included.** This repository contains only project configuration, build scripts, runtime hooks, SDK patches, and native C++ subsystem replacements. You must supply your own legally dumped Xbox 360 copy of *NASCAR 09*.
@@ -16,8 +16,8 @@ A Windows x86-64 static recompilation of **NASCAR 09** (Xbox 360, Title ID `4541
 | **Threading & Frame Pacing** | Complete | Monotonic QPC clock, high-resolution waitable-timer frame pacing, Win32 `WaitOnAddress` Job Manager workers, adaptive D3D GPU-fence wait, `_mm_pause` in PPC `db16cyc` spin loops, `EA::Thread::Mutex` fast path, `OnLoad` thread priority demotion, decoupled `RenderLoop` high/unlocked FPS (`nascar09.render_fps`) with D3D9 `PresentationInterval` override, and same-thread 60 Hz EA Apt / HUD UI mid-tick pacing (`nascar09.ui_60fps`) while keeping `SimulationLoop` at retail 30 Hz. |
 | **Runtime Stability Fixes** | Complete | Writable `cache:` partition mount (fixes track-entry hangs and replay cache writes), `ResourceTable` & Time-of-Day thread-safety guards, atomic RNA refcounting with pinned-shader teardown protection (fixes main-menu return crash on `PIT_CREW_TOOLS`), finite-timeout mutex delegation, and `pmodel_error.txt` open-storm suppression. |
 | **Graphics & Adaptive HDR** | Complete | ReXGlue Xenos GPU backend (D3D12 RTV default; Vulkan FBO supported). A targeted `R32_FLOAT` luminance-only resolve readback patch delivers retail-accurate Xbox 360 daytime adaptive HDR, nighttime lighting, and garage rendering without full-frame readback stalls. |
-| **Audio & Input** | Working | Stable 48 kHz audio output via SDL3 WASAPI and full Xbox 360 controller / keyboard input via SDL3 HID. |
-| **PC QoL & Release Polish** | In Progress | Decoupled 60+ / unlocked render FPS, 60 Hz EA Apt UI, and resolution-scaling support implemented. Standalone setup/settings launcher, ahead-of-time shader pre-compilation, HUD/aspect-ratio polish, racing wheel presets, full mode soak testing, and multi-GPU verification remain planned. |
+| **Audio & Input** | Working | Stable 48 kHz audio output via SDL3 WASAPI and full Xbox 360 controller, keyboard, and racing wheel input with native driving-pipeline presets and per-axis steering/throttle/brake/vibration tuning (`src/input/input_hooks.cpp`). |
+| **PC QoL & Release Polish** | In Progress | Decoupled 60+ / unlocked render FPS, 60 Hz EA Apt UI, Hor+ widescreen/ultrawide/4:3 aspect-ratio & HUD scaling (`nascar09.aspect_ratio`), native EA Apt Main Menu *Quit to Desktop* hook (`nascar09.apt_quit_menu`), validated `2×2` (`1440p`) and `3×3` (`4K`, with `native_2x_msaa = false` on 4 GB GPUs) resolution scaling, and complete controller/wheel presets implemented. Standalone setup/settings launcher, ahead-of-time shader pre-compilation, full mode soak testing, and cross-GPU verification remain planned. |
 
 ### Performance Snapshot
 
@@ -36,14 +36,15 @@ Measured on a **2-core / 4-thread CPU + NVIDIA GeForce GTX 1050 Ti (8 GB RAM)**:
 
 | Path | Responsibility |
 | :--- | :--- |
-| `src/main.cpp` | `TitleApp` entrypoint, title-layer GPU defaults (`render_target_path=rtv`, `readback_resolve=full`, `readback_resolve_format=36`), writable `cache:` partition mount, and startup/shutdown diagnostics. |
+| `src/main.cpp` | `TitleApp` entrypoint, title-layer GPU defaults (`render_target_path=rtv`, `readback_resolve=full`, `readback_resolve_format=36`), writable `cache:` partition mount, clean shutdown callback wiring (`RequestCleanQuit`), `ui.aspect_ratio` / `nascar09.aspect_ratio` sync, and startup/shutdown diagnostics. |
 | `src/n09_settings.h` | Defines the `nascar09.*` runtime settings and lock-free atomic mirrors for hot-path hooks. |
-| `src/nascar09_hooks.cpp` | Leaf CRT/string/math hooks (24 functions), SSE/FMA 3×4 affine matrix multiply (`sub_82382108`), `ResourceTable` & Time-of-Day mutex/bounds guards, atomic big-endian RNA `AddRef`/`Release` (`sub_82560C08`, `sub_82560C18`, `sub_821E69E8`), pinned-shader teardown protection (`sub_821ED2D8`, `sub_8259FFE0`), `SyncResolveRnaShader` `errorMissing` safety fallback (`sub_821E75A8`), and `pmodel_error.txt` suppression. |
-| `src/io/` | Native EA RefPack/QFS and zlib decompression replacing `rw::core::codec::ZlibInflate` and libpng zlib (`native_inflate.cpp`, `native_inflate_hooks.cpp`). |
+| `src/nascar09_hooks.cpp` | Leaf CRT/string/math hooks (24 functions), SSE/FMA 3×4 affine matrix multiply (`sub_82382108`), `ResourceTable` & Time-of-Day mutex/bounds guards, atomic big-endian RNA `AddRef`/`Release` (`sub_82560C08`, `sub_82560C18`, `sub_821E69E8`), pinned-shader teardown protection (`sub_821ED2D8`, `sub_8259FFE0`), `SyncResolveRnaShader` `errorMissing` safety fallback (`sub_821E75A8`), `pmodel_error.txt` suppression, and native clean-quit hooks on `LaunchStore` (`sub_822DA588`) and `ShowMarketplaceUI` (`sub_82215118`). |
+| `src/io/` | Native EA RefPack/QFS and zlib decompression replacing `rw::core::codec::ZlibInflate` and libpng zlib, plus in-place EA Apt constant-stream relabeling (`"Xbox LIVE Marketplace"` → `"Quit to Desktop"`, `"View Available Content"` → `"Confirm Quit Game"` in `sub_8244A188`) (`native_inflate.cpp`, `native_inflate_hooks.cpp`). |
 | `src/video/` | Native EA VP6 video decoder for smooth FMV playback (`native_vp6.cpp`, `vp6_tables.h`, `native_vp6_hooks.cpp`). |
 | `src/audio/` | Native AVX2/FMA RenderWare Audio Core (RWAC) DSP and codec kernels, including 72-float IMDCT overlap-add (`sub_8264D278`) and scalar IIR filter (`sub_8260DF98`) (`rwac_codecs_native.cpp`). |
 | `src/threading/` | PPC `db16cyc` spin-loop `_mm_pause` mid-ASM hooks (6 sites), QPC monotonic clock, high-resolution waitable-timer frame pacing, `EA::Thread::Mutex` infinite-lock fast path, Win32 `WaitOnAddress` Job Manager workers, adaptive D3D GPU-fence wait, D3D9 `PresentationInterval` override (`sub_827C7D18`), loop registration (`sub_822518C8`, `sub_82252DD8`, `sub_82252F78`), same-thread 60 Hz EA Apt / HUD mid-tick pacing (`sub_822EE788`, `sub_821F71C8`), and snapshot FPS telemetry (`sub_825ECE00`) (`threading_hooks.cpp`). |
-| `src/gpu/` | AVX2 `FastLogx8` native HDR luminance reduction/stabilization (`sub_825BDD50`), dynamic physical-address binding for targeted Xenos resolve readback, and `tzcnt` dirty-state bitmask flush (`sub_825663E8`) (`graphics_hooks.cpp`). |
+| `src/gpu/` | AVX2 `FastLogx8` native HDR luminance reduction/stabilization (`sub_825BDD50`), dynamic physical-address binding for targeted Xenos resolve readback, `tzcnt` dirty-state bitmask flush (`sub_825663E8`), Hor+ 3D camera projection scaling (`sub_8259C9B0`), EA Apt HUD aspect-ratio scaling (`sub_823FEB48`), and VP6 pixel-aspect override (`sub_82667220`) (`graphics_hooks.cpp`). |
+| `src/input/` | Native driving-pipeline controller and racing wheel presets: passive raw-stick capture (`sub_828C5E20`), wheel subtype & live `IsWheel` override (`sub_828C5E18`, `sub_8224D0F8`), non-destructive vibration scaling (`sub_828C5E30`), single-stage steering/throttle/brake shaping with internal curve neutralization (`sub_8224EED8`), and analog damper blending (`sub_8224A598`, `sub_8224A5F0`, `sub_8224A648`) (`input_hooks.cpp`). |
 | `patches/rexglue-sdk-v0.16.0-targeted-readback.patch` | Minimal SDK patch adding `gpu.xenos.readback_resolve_address` and `gpu.xenos.readback_resolve_format` filtering to both the D3D12 and Vulkan Xenos command processors. |
 | `scripts/profile_live.py` | Live Release sampling profiler with linker `.map` symbolization. |
 
@@ -61,7 +62,7 @@ What remains before a public release:
   - Build a pre-launch GUI exposing graphics, audio, input, and native-lift settings alongside guided setup for user-supplied game dumps.
 - [ ] **PC Quality-of-Life Enhancements**
   - [x] Decoupled 60+ / unlocked render FPS (`nascar09.render_fps`), D3D9 `PresentationInterval` override, snapshot interpolation, and decoupled 60 Hz EA Apt UI (`nascar09.ui_60fps`) with retail 30 Hz simulation.
-  - [ ] Validate resolution scaling, polish HUD/aspect-ratio scaling, and add racing wheel / controller presets.
+  - [x] Resolution scaling validation (`2×2` / `1440p` with MSAA; `3×3` / `4K` with `native_2x_msaa = false` on 4 GB GPUs), Hor+ aspect-ratio & EA Apt HUD scaling (`nascar09.aspect_ratio`), native EA Apt *Quit to Desktop* menu hook (`nascar09.apt_quit_menu`), and native steering/throttle/brake/vibration controller & racing wheel presets (`nascar09.input_preset`).
   - [ ] Future: decouple internal player and AI physics rates so simulation tick rates above 30 Hz run at normal 1× game speed.
 - [ ] **Release Packaging & Cross-GPU Testing**
   - Automate building with the targeted HDR SDK patch and verify behavior across NVIDIA, AMD, and Intel GPUs on both D3D12 and Vulkan.
@@ -88,6 +89,14 @@ Registered in `src/n09_settings.h`:
 | `nascar09.targeted_hdr_readback` | `true` | No | Dynamically bind `gpu.xenos.readback_resolve_address` to the HDR luminance texture. |
 | `nascar09.render_fps` | `60` | No | Target `RenderLoop` FPS (`0` = unlocked, `30` = retail, `60+` = interpolated high FPS; overrides D3D9 `PresentationInterval`). |
 | `nascar09.ui_60fps` | `true` | No | Decouple EA Apt / HUD UI updates to 60 Hz via same-thread mid-tick updates when `render_fps > 30` or unlocked. |
+| `nascar09.apt_quit_menu` | `true` | No | Relabel Main Menu *Xbox LIVE Marketplace* to *Quit to Desktop* and exit cleanly. |
+| `nascar09.aspect_ratio` | `"auto"` | No | 3D Hor+ camera and EA Apt HUD aspect ratio (`auto`, `16:9`, `16:10`, `21:9`, `32:9`, `4:3`, `3:2`, `5:4`, or custom `W:H`). |
+| `nascar09.input_preset` | `"default"` | No | Native controller/wheel preset (`default`, `gamepad_precision`, `gamepad_smooth`, `wheel_270`, `wheel_540`, `wheel_900`). |
+| `nascar09.force_wheel_mode` | `false` | No | Force `XINPUT_DEVSUBTYPE_WHEEL` (`0x02`) and native wheel mode regardless of `input_preset`. |
+| `nascar09.steering_*` | `0` / `-1` | No | Per-axis steering overrides: `steering_linearity` (`0..4.0`), `steering_deadzone` (`-1..0.5`), `steering_saturation` (`0..1.0`), `steering_gain` (`0..5.0`, wheel rotation lock), `steering_sensitivity` (`0..3.0`), `steering_damping` (`-1..1.0`, gamepad speed-damper blend). |
+| `nascar09.throttle_*` | `0` / `-1` | No | Per-axis throttle overrides: `throttle_linearity`, `throttle_deadzone`, `throttle_saturation`, `throttle_sensitivity`, `throttle_damping`. |
+| `nascar09.brake_*` | `0` / `-1` | No | Per-axis brake overrides: `brake_linearity`, `brake_deadzone`, `brake_saturation`, `brake_sensitivity`, `brake_damping`. |
+| `nascar09.vibration_scale` | `-1.0` | No | Controller vibration intensity multiplier (`-1` = preset `1.0`, `0.0` = off, `0.0..2.0`). |
 
 ### Title-Layer GPU Defaults (`src/main.cpp`)
 
@@ -98,6 +107,8 @@ Applied at the `kTitle` configuration layer (overridable by user config/CLI):
 | `gpu.d3d12.render_target_path` | `"rtv"` | Reliable, high-performance D3D12 render target path. |
 | `gpu.xenos.readback_resolve` | `"full"` | Retail-accurate same-frame adaptive HDR luminance readback. |
 | `gpu.xenos.readback_resolve_format` | `36` | Filters resolve readback to `ColorFormat::k_32_FLOAT` (HDR luminance target) when using the patched SDK. |
+
+> **Resolution Scaling Notes:** With `gpu.resolution_scale_x` / `gpu.resolution_scale_y`, `2×2` (`2560×1440`) runs cleanly with `gpu.xenos.native_2x_msaa = true`. On 4 GB GPUs (e.g., GTX 1050 Ti), `3×3` (`3840×2160`) requires `gpu.xenos.native_2x_msaa = false`.
 
 ---
 
