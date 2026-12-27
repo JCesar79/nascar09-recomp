@@ -35,7 +35,7 @@ add_library(nascar09_common OBJECT ${NASCAR09_HOST_SOURCES})
 rexglue_setup_host_library(nascar09_common)
 
 if (WIN32)
-  add_executable(nascar09 WIN32 src/main.cpp)
+  add_executable(nascar09 WIN32 src/main.cpp src/resources/nascar09.rc)
 else ()
   add_executable(nascar09 src/main.cpp)
 endif ()
@@ -59,6 +59,7 @@ if (WIN32)
     src/launcher/launcher_config.cpp
     src/launcher/launcher_widgets.cpp
     src/launcher/launcher_main.cpp
+    src/resources/nascar09_launcher.rc
   )
   target_include_directories(nascar09_launcher PRIVATE
     src/launcher

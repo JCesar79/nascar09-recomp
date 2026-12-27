@@ -97,7 +97,7 @@ struct LauncherConfig {
   bool shader_precompile = true;
   double cursor_timeout = 0.0;
   std::string log_level = "info";
-  bool log_console = true;
+  bool log_console = false;
   bool perf_gpu_timing = false;
 
   // Preserved unknown TOML entries: section -> (key -> raw TOML value literal)

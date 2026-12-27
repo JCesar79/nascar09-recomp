@@ -494,7 +494,7 @@ bool LoadConfig(LauncherConfig& cfg, const std::filesystem::path& exe_dir) {
       else handled = false;
     } else if (section == "log") {
       if (key == "level") cfg.log_level = ToLower(ParseTomlString(raw_val));
-      else if (key == "console") cfg.log_console = ParseBool(raw_val, true);
+      else if (key == "console") cfg.log_console = ParseBool(raw_val, false);
       else handled = false;
     } else if (section == "perf") {
       if (key == "gpu_timing") cfg.perf_gpu_timing = ParseBool(raw_val, false);

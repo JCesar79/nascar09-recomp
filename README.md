@@ -48,7 +48,10 @@ Measured on a **2-core / 4-thread CPU + NVIDIA GeForce GTX 1050 Ti (8 GB RAM)**:
 | `src/input/` | Native driving-pipeline controller and racing wheel presets: passive raw-stick capture (`sub_828C5E20`), wheel subtype & live `IsWheel` override (`sub_828C5E18`, `sub_8224D0F8`), non-destructive vibration scaling (`sub_828C5E30`), single-stage steering/throttle/brake shaping with internal curve neutralization (`sub_8224EED8`), and analog damper blending (`sub_8224A598`, `sub_8224A5F0`, `sub_8224A648`) (`input_hooks.cpp`). |
 | `src/profile/` | Custom driver name & gamerpic avatar hooks (`sub_828C55D0`, `sub_828C8120`, `sub_828C5678`) with WIC center-crop/scale to `64×64` `D3DFMT_LIN_A8R8G8B8` while keeping existing save folders intact (`profile_hooks.cpp`). |
 | `src/launcher/` | Standalone Win32 + Direct2D + SDL3 Setup & Settings Launcher (`nascar09_launcher.exe`) with authentic NASCAR 09 menus, 6 tabs, round-trip `nascar09.toml` editing, dump/shader-cache validator, live curve visualizer, Driver Card preview, and adaptive Xbox/PlayStation/Nintendo button prompts. |
+| `src/resources/` | Windows `VS_VERSION_INFO` resource scripts (`nascar09.rc`, `nascar09_launcher.rc`) embedding product, version, and copyright metadata. |
 | `patches/rexglue-sdk-v0.16.0-targeted-readback.patch` | Minimal SDK patch adding `gpu.xenos.readback_resolve_address` and `gpu.xenos.readback_resolve_format` filtering to both the D3D12 and Vulkan Xenos command processors. |
+| `scripts/build_patched_sdk.ps1` | Reproducibly clones/patches ReXGlue SDK `v0.16.0`, rebuilds `rexgpu-xenos-{d3d12,vulkan}.dll`, verifies targeted HDR symbols, and installs them with `.orig` backups. |
+| `scripts/package_release.ps1` | Produces clean, portable Release ZIP packages with patched-DLL, hygiene, clean-room `--check-config`, and SHA-256 verification gates plus `README_TESTERS.txt` and `THIRD_PARTY_LICENSES/`. |
 | `scripts/update_shader_manifests.py` | Builds, deduplicates, and self-verifies `data/shaders/` against a user's `qkl_boot.ast`, unpacked `default.xex`, and runtime shader cache. |
 | `scripts/profile_live.py` | Live Release sampling profiler with linker `.map` symbolization. |
 
@@ -63,6 +66,7 @@ Detailed technical write-ups covering the recompilation pipeline, reverse-engine
 - [Runtime Stability Fixes](docs/runtime-stability-fixes.md) — Root-cause fixes for `cache:` hangs, `OnLoad` races, pinned-shader teardown crashes, timed-mutex ticks, and `pmodel_error.txt` churn.
 - [Controller & Racing Wheel Pipeline](docs/controller-and-wheel-pipeline.md) — NASCAR 09's 4-layer input stack and the 8-hook native steering/throttle/brake/vibration pipeline.
 - [Setup & Settings Launcher & Profile Hooks](docs/launcher-and-profile.md) — Standalone Direct2D + SDL3 launcher, adaptive button prompts, dump validator, and custom driver name/avatar hooks.
+- [Release Packaging & Distribution](docs/release-packaging.md) — Patched SDK build script, portable release ZIP packager, verification gates, tester requirements, and licensing breakdown.
 - [Hook Registry & Guest Addresses](docs/hook-registry.md) — Complete inventory of all 117 hooks (`111 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) and verified guest global addresses.
 
 ---
@@ -82,7 +86,8 @@ What remains before a public release:
   - [x] Resolution scaling validation (`2×2` / `1440p` with MSAA; `3×3` / `4K` with `native_2x_msaa = false` on 4 GB GPUs), Hor+ aspect-ratio & EA Apt HUD scaling (`nascar09.aspect_ratio`), native EA Apt *Quit to Desktop* menu hook (`nascar09.apt_quit_menu`), and native steering/throttle/brake/vibration controller & racing wheel presets (`nascar09.input_preset`).
   - [ ] Future: decouple internal player and AI physics rates so simulation tick rates above 30 Hz run at normal 1× game speed.
 - [ ] **Release Packaging & Cross-GPU Testing**
-  - Automate building with the targeted HDR SDK patch and verify behavior across NVIDIA, AMD, and Intel GPUs on both D3D12 and Vulkan.
+  - [x] Automated patched-SDK build (`scripts/build_patched_sdk.ps1`), portable release packager (`scripts/package_release.ps1` with patched-DLL, hygiene, clean-room, and SHA-256 gates), Windows version resources, and tester guide (`v0.1.0-rc1`).
+  - [ ] Cross-GPU verification across NVIDIA, AMD, and Intel GPUs on both D3D12 and Vulkan.
 
 ---
 
@@ -167,6 +172,12 @@ Or launch `nascar09.exe` directly with your extracted game data root:
 H:\recomp\n09_rexglue\build\Release\nascar09.exe --game_data_root="<path-to-game-files>"
 ```
 
+5. *(Optional)* Package a clean, portable Release ZIP (with `README_TESTERS.txt`, licenses, shader manifests, and SHA-256 checksums):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\package_release.ps1 -Version v0.1.0-rc1
+```
+
 ### Optional (Recommended): Targeted HDR Readback SDK Patch
 
 The repository includes [`patches/rexglue-sdk-v0.16.0-targeted-readback.patch`](patches/rexglue-sdk-v0.16.0-targeted-readback.patch) for **ReXGlue SDK v0.16.0**. Applying it and rebuilding `rexgpu-xenos-d3d12.dll` and `rexgpu-xenos-vulkan.dll` restricts `readback_resolve = full` strictly to the single `R32_FLOAT` HDR luminance texture, maintaining locked 30 FPS with retail-accurate HDR lighting.
@@ -196,4 +207,4 @@ All commits, design decisions, test runs against real game data, and releases re
 
 Original source code, scripts, and documentation in this repository are licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 JCesar (JCesar79)`).
 
-Note: **ReXGlue SDK** is a separate external dependency distributed under **GPL-2.0-or-later** (see `rexglue-NOTICE.txt` in the SDK archive). If you distribute compiled binaries linked against the ReXGlue SDK, you must comply with the SDK's license terms.
+Note: **ReXGlue SDK** runtime DLLs shipped with compiled builds are licensed under **BSD-3-Clause** (along with permissive third-party notices bundled in `THIRD_PARTY_LICENSES/` by `scripts/package_release.ps1`). Only the build-time **`rexglue.exe`** codegen tool is **GPL-2.0-or-later** due to GNU binutils `ppc-dis.c`; per `rexglue-NOTICE.txt`, titles built with the SDK do not link that code and `rexglue.exe` is not distributed with release bundles.
