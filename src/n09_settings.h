@@ -109,6 +109,7 @@ inline std::atomic<bool> g_native_threading{true};
 inline std::atomic<bool> g_native_job_sync{true};
 inline std::atomic<bool> g_hdr_lum_stabilize{true};
 inline std::atomic<bool> g_targeted_hdr_readback{true};
+inline std::atomic<bool> g_shader_precompile{true};
 inline std::atomic<i32> g_render_fps{60};
 inline std::atomic<bool> g_ui_60fps{true};
 inline std::atomic<bool> g_apt_quit_menu{true};
@@ -167,6 +168,8 @@ class N09Settings : public rex::SettingOwner {
               "Stabilize native HDR luminance readback (fixes readback_resolve=fast flicker)");
   REX_SETTING(bool, targeted_hdr_readback, true,
               "Restrict Xenos resolve readback to the HDR luminance texture only (targeted luminance-only)");
+  REX_SETTING(bool, shader_precompile, true,
+              "Reconstruct shareable Xenos shader cache from game files and seed pipeline manifests at startup");
   REX_SETTING(i32, render_fps, 60,
               "Target RenderLoop FPS (0 = unlocked, 30 = retail, 60+ = interpolated high FPS)",
               rex::Range{0, 1000});
@@ -262,6 +265,9 @@ class N09Settings : public rex::SettingOwner {
     }));
     guards.push_back(targeted_hdr_readback.Bind([](const bool& v) {
       g_targeted_hdr_readback.store(v, std::memory_order_relaxed);
+    }));
+    guards.push_back(shader_precompile.Bind([](const bool& v) {
+      g_shader_precompile.store(v, std::memory_order_relaxed);
     }));
     guards.push_back(render_fps.Bind([](const i32& v) {
       g_render_fps.store(v, std::memory_order_relaxed);

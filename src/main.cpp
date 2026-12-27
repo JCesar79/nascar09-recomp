@@ -12,6 +12,7 @@
 #include <rex/settings_registry.h>
 
 #include "generated/default/nascar09_init.h"
+#include "gpu/shader_precompile.h"
 #include "n09_settings.h"
 
 class Nascar09App : public rex::app::TitleApp {
@@ -69,6 +70,7 @@ class Nascar09App : public rex::app::TitleApp {
     }
 
     n09::SetQuitCallback([this]() { this->RequestShutdown(); });
+    n09::PrepareShaderPrecompileCache(title);
 
     if (n09::g_aspect_ratio_auto.load(std::memory_order_relaxed)) {
       f32 resolved = 0.0f;
@@ -100,9 +102,10 @@ class Nascar09App : public rex::app::TitleApp {
         n09::g_render_fps.load(std::memory_order_relaxed),
         n09::g_ui_60fps.load(std::memory_order_relaxed));
     REXLOG_INFO(
-        "[N09] PC QoL: apt_quit_menu={} aspect_ratio={} (override={:.4f}) input_preset={} "
-        "force_wheel={}",
+        "[N09] PC QoL: apt_quit_menu={} shader_precompile={} aspect_ratio={} (override={:.4f}) "
+        "input_preset={} force_wheel={}",
         n09::g_apt_quit_menu.load(std::memory_order_relaxed),
+        n09::g_shader_precompile.load(std::memory_order_relaxed),
         settings_.aspect_ratio.Get(),
         n09::g_aspect_ratio_override.load(std::memory_order_relaxed),
         n09::InputPresetName(

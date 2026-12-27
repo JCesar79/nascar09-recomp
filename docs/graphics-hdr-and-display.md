@@ -1,6 +1,6 @@
 # Graphics, Adaptive HDR & Display Hooks
 
-This guide documents NASCAR 09's Xenos GPU configuration, adaptive HDR luminance stabilization, the targeted SDK resolve-readback patch, Paint Booth custom car baking, Hor+ aspect-ratio and HUD scaling, resolution scaling limits, and the native EA Apt *Quit to Desktop* menu integration.
+This guide documents NASCAR 09's Xenos GPU configuration, adaptive HDR luminance stabilization, the targeted SDK resolve-readback patch, Paint Booth custom car baking, automatic startup shader pre-compilation, Hor+ aspect-ratio and HUD scaling, resolution scaling limits, and the native EA Apt *Quit to Desktop* menu integration.
 
 ---
 
@@ -83,7 +83,50 @@ Once baking ends, `sub_825BDD50` counts down the 12-frame grace window and resto
 
 ---
 
-## 5. `tzcnt` Dirty-State Bitmask Flush (`sub_825663E8`)
+## 5. Startup Shader Pre-Compilation (`nascar09.shader_precompile`)
+
+Located in [`src/gpu/shader_precompile.h`](../src/gpu/shader_precompile.h) and [`src/gpu/shader_precompile.cpp`](../src/gpu/shader_precompile.cpp), paired with [`data/shaders/`](../data/shaders/) and [`scripts/update_shader_manifests.py`](../scripts/update_shader_manifests.py). Toggle: `nascar09.shader_precompile` (default `true`).
+
+### Copyright-Clean `.xsh` Reconstruction
+
+No copyrighted Xenos shader microcode is committed to the repository. Instead, `data/shaders/n09_xsh_recipe.bin` (`18,736` bytes) stores only:
+- Source offsets into the user's own `qkl_boot.ast` (`301` shaders) or mapped `default.xex` guest memory (`3` shaders, read via `TitleRuntime::GetGuestMemory().CopyFrom()`),
+- Expected `XXH3_64` and `FNV1a_64` hashes, and
+- Differential XOR masks for the `174` runtime-patched vertex shaders (`vfetch` vertex-declaration patches, `1,276` patch dwords total).
+
+During `Nascar09App::OnTitleLaunch` — after `title.Load()` maps `default.xex` and before `title.Launch()` attaches the GPU and opens shader storage — `PrepareShaderPrecompileCache(title)` reconstructs any missing entries into `user/cache/shaders/shareable/45410845.xsh`, verifies every reconstructed shader against its `FNV1a_64` hash before writing via atomic temp-file replacement, and lets ReXGlue's loader double-check `XXH3_64` integrity on load.
+
+### Cross-Backend `.xsh` Header Preservation
+
+ReXGlue `v0.16.0` uses identical 12-byte `ShaderStoredHeader` records on both backends, but writes different `be_u32` header versions: `0x20201219` (D3D12) vs `0x20261017` (Vulkan). Without handling this, switching backends causes ReXGlue to discard the shader cache. `PrepareShaderPrecompileCache` reads existing `.xsh` files accepting **both** versions and updates the 4-byte header in-place to match the active `gpu.driver` so D3D12 ↔ Vulkan switches preserve all shaders.
+
+### Hash-Only `.xpso` Manifests & Dynamic Setting Adaptation
+
+All four shareable pipeline manifests (containing only `PipelineStoredDescription` hashes and fixed-function state keys) are merged non-destructively so user-discovered pipelines are always preserved:
+
+| Manifest | Unique PSOs | Size | Notes |
+| :--- | :---: | :---: | :--- |
+| `45410845.rtv.d3d12.xpso` | 347 | 26,384 B | D3D12 RTV default path |
+| `45410845.rov.d3d12.xpso` | 82 | 6,244 B | D3D12 ROV path |
+| `45410845.fbo.vk.xpso` | 98 | 6,676 B | Vulkan FBO path |
+| `45410845.fsi.vk.xpso` | 82 | 5,588 B | Vulkan FSI path |
+
+- **`vertex_math` / `texture_fetch` accuracy bits (`0x90000000`):** Updated automatically in the 12-byte `.xpso` header to match the user's active settings.
+- **Resolution scaling & MSAA:** ReXGlue stores the *guest* sample count in `.xpso` and applies `draw_resolution_scale_x/y` (`1×1`, `2×2`, `3×3`) and `native_2x_msaa` dynamically during startup translation and PSO creation, so one manifest set automatically pre-warms every scale and MSAA combination.
+
+### Verified Timings (GTX 1050 Ti)
+
+| Scenario | Pre-Compiler (`[SHD]`) | ReXGlue Translation & PSO Creation |
+| :--- | :--- | :--- |
+| Cold D3D12 RTV (empty `shareable/`) | `reconstructed=304, skipped=0` in **32.0 ms** (`191,588 B` exact match) | `304` shaders in **26 ms**; `347` PSOs in **655 ms** |
+| Warm D3D12 RTV | `preserved=304, skipped=0` in **2.1 ms** | `304` shaders in **25 ms**; `347` PSOs in **516 ms** |
+| D3D12 → Vulkan switch | `preserved=304, xsh_ver=0x20261017` in **3.0 ms** | `93` shaders in **80 ms**; `98/98` PSOs in **98 ms** |
+
+To fold newly discovered shaders/PSOs from later gameplay sessions into `data/shaders/`, run `python scripts/update_shader_manifests.py` (which rebuilds, deduplicates, and self-verifies 100% reconstruction).
+
+---
+
+## 6. `tzcnt` Dirty-State Bitmask Flush (`sub_825663E8`)
 
 Located in [`src/gpu/graphics_hooks.cpp`](../src/gpu/graphics_hooks.cpp). Toggle: `nascar09.native_crt_math`.
 
@@ -91,7 +134,7 @@ Located in [`src/gpu/graphics_hooks.cpp`](../src/gpu/graphics_hooks.cpp). Toggle
 
 ---
 
-## 6. Hor+ Aspect Ratio & HUD Scaling (`nascar09.aspect_ratio`)
+## 7. Hor+ Aspect Ratio & HUD Scaling (`nascar09.aspect_ratio`)
 
 Located in [`src/gpu/graphics_hooks.cpp`](../src/gpu/graphics_hooks.cpp). Setting: `nascar09.aspect_ratio` (default `"auto"`, accepts `auto`, `stretch`, `4:3`, `5:4`, `3:2`, `16:10`, `16:9`, `21:9`, `32:9`, or custom `W:H` / float in `[1.0, 4.0]`).
 
@@ -103,7 +146,7 @@ When set to `"auto"`, `OnTitleLaunch` inspects `ui.aspect_ratio` and ignores `"s
 
 ---
 
-## 7. Resolution Scaling Notes
+## 8. Resolution Scaling Notes
 
 Validated using `gpu.resolution_scale_x` / `gpu.resolution_scale_y` on a **4 GB GTX 1050 Ti**:
 
@@ -112,7 +155,7 @@ Validated using `gpu.resolution_scale_x` / `gpu.resolution_scale_y` on a **4 GB 
 
 ---
 
-## 8. Native EA Apt Main Menu *Quit to Desktop* (`nascar09.apt_quit_menu`)
+## 9. Native EA Apt Main Menu *Quit to Desktop* (`nascar09.apt_quit_menu`)
 
 Setting: `nascar09.apt_quit_menu` (default `true`).
 

@@ -25,6 +25,7 @@ set(NASCAR09_HOST_SOURCES
   src/audio/rwac_codecs_native.cpp
   src/threading/threading_hooks.cpp
   src/gpu/graphics_hooks.cpp
+  src/gpu/shader_precompile.cpp
   src/input/input_hooks.cpp
 )
 
@@ -40,6 +41,15 @@ endif ()
 
 rexglue_setup_target(nascar09)
 target_link_libraries(nascar09 PRIVATE nascar09_common)
+
+if (EXISTS "${CMAKE_SOURCE_DIR}/data/shaders")
+  add_custom_command(TARGET nascar09 POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+      "${CMAKE_SOURCE_DIR}/data/shaders"
+      "$<TARGET_FILE_DIR:nascar09>/shaders"
+    COMMENT "Copying shader precompile manifests to output directory"
+  )
+endif ()
 
 if (WIN32)
   target_compile_definitions(nascar09_common PRIVATE _CRT_SECURE_NO_WARNINGS)

@@ -39,6 +39,7 @@ includes = []
   - `-fno-math-errno` removes `errno` bookkeeping overhead on math leaf calls.
 - **Linker map:** Windows builds pass `-Wl,/MAP` so `scripts/profile_live.py` can symbolize live Release samples back to exact host and recompiled PPC functions.
 - **Windows sync library:** Links `Synchronization` for Win32 `WaitOnAddress` / `WakeByAddressAll` used by the native Job Manager.
+- **Shader manifest deployment:** A `POST_BUILD` step copies `data/shaders/` into `$<TARGET_FILE_DIR:nascar09>/shaders` so the startup pre-compiler can locate `n09_xsh_recipe.bin` and the four `.xpso` manifests beside `nascar09.exe`.
 
 ### Why `nascar09_common` Is an `OBJECT` Library
 
@@ -66,8 +67,9 @@ add_library(nascar09_common OBJECT ${NASCAR09_HOST_SOURCES})
 ### `OnTitleLaunch(rex::kernel::TitleRuntime&)`
 1. Creates `<user_root>/cache_partition` and mounts it as writable `\Device\Cache`, linked to `cache:` (prevents track-entry hangs and replay cache failures).
 2. Wires `n09::SetQuitCallback([this]() { this->RequestShutdown(); })` so the native EA Apt *Quit to Desktop* menu triggers a clean host exit.
-3. Resolves `nascar09.aspect_ratio = "auto"` by reading `ui.aspect_ratio` (ignoring `"stretch"` and `"16:9"`, which keep native projection math untouched).
-4. Logs active Phase 2 lifts, threading/FPS settings, PC QoL settings, and all `gpu.*` settings (flagging non-default overrides).
+3. Calls `n09::PrepareShaderPrecompileCache(title)` — running after `title.Load()` has mapped `default.xex` into guest memory and before `title.Launch()` attaches the GPU and opens shader storage — to reconstruct missing `.xsh` entries locally, keep `.xsh` header versions aligned across D3D12/Vulkan, and merge the four `.xpso` pipeline manifests.
+4. Resolves `nascar09.aspect_ratio = "auto"` by reading `ui.aspect_ratio` (ignoring `"stretch"` and `"16:9"`, which keep native projection math untouched).
+5. Logs active Phase 2 lifts, threading/FPS settings, PC QoL settings, and all `gpu.*` settings (flagging non-default overrides).
 
 ### `OnTitleUnload(rex::kernel::TitleRuntime&)`
 Clears the quit callback and dumps end-of-session telemetry from every subsystem:
@@ -84,7 +86,7 @@ Clears the quit callback and dumps end-of-session telemetry from every subsystem
 
 Calling into `rex::SettingsRegistry` or reading string settings on hot paths (audio DSP, CRT leaves, per-frame input, or GPU resolve hooks) adds unnecessary overhead. `N09Settings` registers user-facing `REX_SETTING` entries and binds every entry via `BindAtomics(std::vector<rex::ScopeGuard>&)` to a plain `inline std::atomic<T>` mirror read with `std::memory_order_relaxed`:
 
-- Runtime toggles (`native_crt_math`, `native_inflate`, `native_vp6`, `native_rwac_dsp`, `spin_pauses`, `smart_frame_wait`, `hdr_lum_stabilize`, `targeted_hdr_readback`, `render_fps`, `ui_60fps`, `apt_quit_menu`, `aspect_ratio`, all `input_preset`/`steering_*`/`throttle_*`/`brake_*`/`vibration_scale`/`force_wheel_mode` settings) take effect immediately without restart.
+- Runtime toggles (`native_crt_math`, `native_inflate`, `native_vp6`, `native_rwac_dsp`, `spin_pauses`, `smart_frame_wait`, `hdr_lum_stabilize`, `targeted_hdr_readback`, `shader_precompile`, `render_fps`, `ui_60fps`, `apt_quit_menu`, `aspect_ratio`, all `input_preset`/`steering_*`/`throttle_*`/`brake_*`/`vibration_scale`/`force_wheel_mode` settings) take effect immediately without restart.
 - `native_threading` and `native_job_sync` carry `rex::kLockedInGame` because they alter thread synchronization primitives created at boot.
 
 ---
