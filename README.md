@@ -48,6 +48,18 @@ Measured on a **2-core / 4-thread CPU + NVIDIA GeForce GTX 1050 Ti (8 GB RAM)**:
 | `patches/rexglue-sdk-v0.16.0-targeted-readback.patch` | Minimal SDK patch adding `gpu.xenos.readback_resolve_address` and `gpu.xenos.readback_resolve_format` filtering to both the D3D12 and Vulkan Xenos command processors. |
 | `scripts/profile_live.py` | Live Release sampling profiler with linker `.map` symbolization. |
 
+## Technical Documentation
+
+Detailed technical write-ups covering the recompilation pipeline, reverse-engineered guest internals, and all **111** runtime hooks are maintained in [`docs/`](docs/README.md):
+
+- [Recompilation & Architecture](docs/recompilation-and-architecture.md) — Manifest, toolchain, `Nascar09App` lifecycle, lock-free settings mirrors, and profiling workflow.
+- [Native Subsystem Lifts](docs/native-subsystem-lifts.md) — CRT/math, AVX2 3×4 matrix multiply, EA RefPack & zlib inflate, On2 VP6.1 video, and RWAudioCore DSP/codecs.
+- [Threading & Frame Pacing](docs/threading-and-frame-pacing.md) — Spin-loop pauses, QPC clock, `WaitOnAddress` jobs, GPU-fence wait, decoupled high/unlocked FPS, and 60 Hz EA Apt / HUD pacing.
+- [Graphics, Adaptive HDR & Display](docs/graphics-hdr-and-display.md) — Native HDR luminance reduction, targeted `R32_FLOAT` SDK patch, Hor+ aspect-ratio/HUD scaling, resolution scaling, and EA Apt *Quit to Desktop*.
+- [Runtime Stability Fixes](docs/runtime-stability-fixes.md) — Root-cause fixes for `cache:` hangs, `OnLoad` races, pinned-shader teardown crashes, timed-mutex ticks, and `pmodel_error.txt` churn.
+- [Controller & Racing Wheel Pipeline](docs/controller-and-wheel-pipeline.md) — NASCAR 09's 4-layer input stack and the 8-hook native steering/throttle/brake/vibration pipeline.
+- [Hook Registry & Guest Addresses](docs/hook-registry.md) — Complete inventory of all 111 hooks (`105 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) and verified guest global addresses.
+
 ---
 
 ## Roadmap
