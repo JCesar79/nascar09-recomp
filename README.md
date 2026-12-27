@@ -21,7 +21,13 @@ A Windows x86-64 static recompilation of **NASCAR 09** (Xbox 360, Title ID `4541
 
 ### Performance Snapshot
 
-On a full **43-car Michigan Day** race grid with `gpu.xenos.readback_resolve = full` (filtered via the targeted HDR readback patch to the single `320×180` `R32_FLOAT` HDR luminance texture), the game holds a locked **30 FPS** at roughly **40% CPU** and **80% GPU** utilization, with stable audio, smooth VP6 video playback, and retail-accurate Xbox 360 lighting.
+Measured on a **2-core / 4-thread CPU + NVIDIA GeForce GTX 1050 Ti (8 GB RAM)** in a full **43-car Michigan Day** race grid:
+
+| Build / Configuration | FPS | CPU | GPU | Notes |
+| :--- | :---: | :---: | :---: | :--- |
+| **Baseline (pre-Phase 3 CPU/threading lifts, without full readback)** | 30 | 80%+ | 80%+ | Heavy spin-loop and GPU-fence polling overhead |
+| **Baseline (unfiltered `readback_resolve = full`)** | 22 | ~37–44% | ~56–65% | Retail-accurate adaptive HDR, stalled by full-frame GPU→CPU resolve readbacks |
+| **Current (native lifts + targeted HDR readback patch)** | **30 (locked)** | **~40%** | **~80%** | Retail-accurate adaptive HDR (`320×180` `R32_FLOAT` luminance target only), stable audio, and smooth VP6 playback |
 
 ---
 
