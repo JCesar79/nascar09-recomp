@@ -4,6 +4,7 @@
 #include "n09_settings.h"
 
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -22,6 +23,7 @@
 namespace {
 std::recursive_mutex g_res_table_mutex;
 std::recursive_mutex g_tod_mutex;
+thread_local bool t_in_shader_factory_unload = false;
 
 inline bool UseNativeCrtMath() noexcept {
   return n09::g_native_crt_math.load(std::memory_order_relaxed);
@@ -330,119 +332,156 @@ REX_HOOK_RAW(sub_8256B0B8) {
 }
 
 // ============================================================================
-// Chunk Loader Null-Vtable Guard (prevents OnLoad crash returning to main menu)
-// Mirrors sub_82588068 (nascar09_recomp.143.cpp) and guards against zombie
-// sub-resource pointers whose vtable was zeroed during concurrent teardown.
+// Atomic RNA Refcounting & Pinned Shader Lifetime Protection
+// Fixes deterministic main-menu return crash where PIT_CREW_TOOLS (0xF7FA3AE8)
+// was destroyed while still pinned by AssetManager (h.pin=3, h.obj=0xF7FA3AE8).
 // ============================================================================
 
-REX_HOOK_RAW(sub_82588068) {
-  const u32 self = ctx.r3.u32;
-  const u32 stream = ctx.r4.u32;
-  if (!self || !stream || static_cast<i32>(REX_LOAD_U32(stream + 4u)) > 0) {
-    ctx.r3.s64 = 0;
-    return;
-  }
-
-  const u32 saved_r1 = ctx.r1.u32;
-  const u64 saved_lr = ctx.lr;
-  const u64 saved_r27 = ctx.r27.u64;
-  const u64 saved_r28 = ctx.r28.u64;
-  const u64 saved_r29 = ctx.r29.u64;
-  const u64 saved_r30 = ctx.r30.u64;
-  const u64 saved_r31 = ctx.r31.u64;
-
-  const u32 frame_r1 = saved_r1 - 128u;
-  REX_STACK_STORE_U32(frame_r1, saved_r1);
-  ctx.r1.u32 = frame_r1;
-
-  // Call stream->vtable[40](stream, &count)
-  REX_STACK_STORE_U32(frame_r1 + 80u, 0u);
-  const u32 stream_vtbl = REX_LOAD_U32(stream + 0u);
-  const u32 read_i32_fn = stream_vtbl ? REX_LOAD_U32(stream_vtbl + 40u) : 0u;
-  if (!read_i32_fn) {
-    ctx.r1.u32 = saved_r1;
-    ctx.lr = saved_lr;
-    ctx.r27.u64 = saved_r27;
-    ctx.r28.u64 = saved_r28;
-    ctx.r29.u64 = saved_r29;
-    ctx.r30.u64 = saved_r30;
-    ctx.r31.u64 = saved_r31;
-    ctx.r3.s64 = 0;
-    return;
-  }
-  ctx.r3.u64 = stream;
-  ctx.r4.u64 = frame_r1 + 80u;
-  ctx.ctr.u64 = read_i32_fn;
-  REX_CALL_INDIRECT_FUNC(read_i32_fn);
-
-  const u32 list = self + 120u;
-  i32 count = static_cast<i32>(REX_STACK_LOAD_U32(frame_r1 + 80u));
-  const i32 cap = static_cast<i32>(REX_LOAD_U32(list + 12u));
-  if (count > cap) {
-    const i32 cur_len = static_cast<i32>(REX_LOAD_U32(list + 8u));
-    ctx.r3.u64 = list;
-    ctx.r4.u64 = static_cast<u32>(count - cur_len);
-    ctx.r5.s64 = 1;
-    sub_825840B8(ctx, base);
-    count = static_cast<i32>(REX_STACK_LOAD_U32(frame_r1 + 80u));
-  }
-
-  for (i32 i = 0; i < count; ++i) {
-    const u32 self_vtbl = REX_LOAD_U32(self + 0u);
-    const u32 factory_fn = self_vtbl ? REX_LOAD_U32(self_vtbl + 92u) : 0u;
-    if (!factory_fn) {
+REX_HOOK_RAW(sub_82560C08) {  // RNA object virtual AddRef()
+  const u32 obj = ctx.r3.u32;
+  if (!obj) return;
+  auto* rc_atom = reinterpret_cast<std::atomic<u32>*>(REX_RAW_ADDR(obj + 4u));
+  u32 cur_be = rc_atom->load(std::memory_order_relaxed);
+  for (;;) {
+    const u32 cur = std::byteswap(cur_be);
+    const u32 next_be = std::byteswap(cur + 1u);
+    if (rc_atom->compare_exchange_weak(cur_be, next_be, std::memory_order_acq_rel,
+                                       std::memory_order_relaxed)) {
       break;
     }
-    ctx.r3.u64 = self;
-    ctx.r4.u64 = stream;
-    ctx.ctr.u64 = factory_fn;
-    REX_CALL_INDIRECT_FUNC(factory_fn);
-
-    u32 obj = ctx.r3.u32;
-    if (obj != 0u) {
-      const u32 obj_vtbl = REX_LOAD_U32(obj + 0u);
-      if (obj_vtbl == 0u) {
-        static std::atomic<u32> s_warn_count{0};
-        if (s_warn_count.fetch_add(1, std::memory_order_relaxed) < 16u) {
-          REXLOG_WARN("[N09] sub_82588068 skipped zombie resource obj=0x{:08X} with null vtable",
-                      obj);
-        }
-        obj = 0u;
-      } else {
-        const u32 addref_fn = REX_LOAD_U32(obj_vtbl + 12u);
-        if (addref_fn) {
-          ctx.r3.u64 = obj;
-          ctx.ctr.u64 = addref_fn;
-          REX_CALL_INDIRECT_FUNC(addref_fn);
-        }
-      }
-    }
-
-    REX_STACK_STORE_U32(frame_r1 + 84u, obj);
-    ctx.r3.u64 = list;
-    ctx.r4.u64 = frame_r1 + 84u;
-    sub_825876C8(ctx, base);
-
-    if (obj != 0u) {
-      const u32 obj_vtbl = REX_LOAD_U32(obj + 0u);
-      const u32 release_fn = obj_vtbl ? REX_LOAD_U32(obj_vtbl + 16u) : 0u;
-      if (release_fn) {
-        ctx.r3.u64 = obj;
-        ctx.ctr.u64 = release_fn;
-        REX_CALL_INDIRECT_FUNC(release_fn);
-      }
-    }
-    count = static_cast<i32>(REX_STACK_LOAD_U32(frame_r1 + 80u));
   }
+}
 
-  ctx.r1.u32 = saved_r1;
-  ctx.lr = saved_lr;
-  ctx.r27.u64 = saved_r27;
-  ctx.r28.u64 = saved_r28;
-  ctx.r29.u64 = saved_r29;
-  ctx.r30.u64 = saved_r30;
-  ctx.r31.u64 = saved_r31;
-  ctx.r3.s64 = 1;
+REX_HOOK_RAW(sub_82560C18) {  // RNA object virtual Release() (vtable[+16])
+  const u32 obj = ctx.r3.u32;
+  if (!obj) return;
+  auto* rc_atom = reinterpret_cast<std::atomic<u32>*>(REX_RAW_ADDR(obj + 4u));
+  u32 cur_be = rc_atom->load(std::memory_order_relaxed);
+  u32 cur = 0;
+  for (;;) {
+    cur = std::byteswap(cur_be);
+    if (cur == 0u) {
+      return;
+    }
+    const u32 next_be = std::byteswap(cur - 1u);
+    if (rc_atom->compare_exchange_weak(cur_be, next_be, std::memory_order_acq_rel,
+                                       std::memory_order_relaxed)) {
+      break;
+    }
+  }
+  if (cur == 1u) {
+    const u32 vtbl = REX_LOAD_U32(obj + 0u);
+    const u32 dtor_fn = vtbl ? REX_LOAD_U32(vtbl + 0u) : 0u;
+    if (dtor_fn != 0u) {
+      ctx.r3.u64 = obj;
+      ctx.r4.s64 = 1;
+      ctx.ctr.u64 = dtor_fn;
+      REX_CALL_INDIRECT_FUNC(dtor_fn);
+    }
+  }
+}
+
+REX_HOOK_RAW(sub_821E69E8) {  // RNA object non-virtual Release()
+  const u32 obj = ctx.r3.u32;
+  if (!obj) {
+    ctx.r3.s64 = 0;
+    return;
+  }
+  auto* rc_atom = reinterpret_cast<std::atomic<u32>*>(REX_RAW_ADDR(obj + 4u));
+  u32 cur_be = rc_atom->load(std::memory_order_relaxed);
+  u32 next = 0;
+  for (;;) {
+    const u32 cur = std::byteswap(cur_be);
+    if (static_cast<i32>(cur) <= 0) {
+      ctx.r3.s64 = 0;
+      return;
+    }
+    next = cur - 1u;
+    const u32 next_be = std::byteswap(next);
+    if (rc_atom->compare_exchange_weak(cur_be, next_be, std::memory_order_acq_rel,
+                                       std::memory_order_relaxed)) {
+      break;
+    }
+  }
+  if (next > 0u) {
+    ctx.r3.u64 = next;
+    return;
+  }
+  const u32 vtbl = REX_LOAD_U32(obj + 0u);
+  const u32 dtor_fn = vtbl ? REX_LOAD_U32(vtbl + 0u) : 0u;
+  if (dtor_fn != 0u) {
+    ctx.r3.u64 = obj;
+    ctx.r4.s64 = 1;
+    ctx.ctr.u64 = dtor_fn;
+    REX_CALL_INDIRECT_FUNC(dtor_fn);
+  }
+  ctx.r3.s64 = 0;
+}
+
+REX_HOOK_RAW(sub_821ED2D8) {  // ShaderFactory::Unload
+  struct UnloadScope {
+    bool prev;
+    UnloadScope() noexcept : prev(t_in_shader_factory_unload) {
+      t_in_shader_factory_unload = true;
+    }
+    ~UnloadScope() noexcept { t_in_shader_factory_unload = prev; }
+  } scope;
+  __imp__sub_821ED2D8(ctx, base);
+}
+
+REX_HOOK_RAW(sub_8259FFE0) {  // RNA Shader scalar deleting destructor (0x82084190[+0])
+  const u32 sh = ctx.r3.u32;
+  if (sh != 0u && !t_in_shader_factory_unload) {
+    const u32 meta = REX_LOAD_U32(sh + 12u);
+    if (meta >= 0x00100000u && (meta & 3u) == 0u) {
+      const u32 h_ptr = REX_LOAD_U32(meta + 16u);
+      if (h_ptr >= 0x00100000u && (h_ptr & 3u) == 0u) {
+        const u32 h_obj = REX_LOAD_U32(h_ptr + 12u);
+        const u16 h_pin = REX_LOAD_U16(h_ptr + 30u);
+        if (h_obj == sh && h_pin > 0u) {
+          reinterpret_cast<std::atomic<u32>*>(REX_RAW_ADDR(sh + 4u))
+              ->store(std::byteswap(1u), std::memory_order_release);
+          static std::atomic<u32> s_guard_logs{0};
+          if (s_guard_logs.fetch_add(1, std::memory_order_relaxed) < 32u) {
+            const u32 name_va = REX_LOAD_U32(h_ptr + 0u);
+            const u32 h_rc = REX_LOAD_U32(h_ptr + 16u);
+            const char* name_str =
+                (name_va >= 0x00100000u) ? reinterpret_cast<const char*>(REX_RAW_ADDR(name_va))
+                                         : "<null>";
+            REXLOG_WARN(
+                "[N09] Prevented premature destroy of pinned shader '{}' "
+                "(sh=0x{:08X}, h=0x{:08X}, pin={}, h_rc={}, lr=0x{:08X})",
+                name_str, sh, h_ptr, h_pin, h_rc, static_cast<u32>(ctx.lr));
+          }
+          ctx.r3.u64 = sh;
+          return;
+        }
+      }
+    }
+  }
+  REX_MUSTTAIL return __imp__sub_8259FFE0(ctx, base);
+}
+
+REX_HOOK_RAW(sub_821E75A8) {  // GameRenderAsset::SyncResolveRnaShader
+  const u32 req_name_va = ctx.r3.u32;
+  __imp__sub_821E75A8(ctx, base);
+  const u32 obj = ctx.r3.u32;
+  if (obj != 0u && REX_LOAD_U32(obj + 0u) == 0u) {
+    static std::atomic<u32> s_fallback_logs{0};
+    if (s_fallback_logs.fetch_add(1, std::memory_order_relaxed) < 32u) {
+      const char* req_name_str =
+          (req_name_va >= 0x00100000u) ? reinterpret_cast<const char*>(REX_RAW_ADDR(req_name_va))
+                                       : "<null>";
+      REXLOG_WARN(
+          "[N09] SyncResolveRnaShader returned null-vtable shader obj=0x{:08X} for '{}' -> "
+          "falling back to errorMissing",
+          obj, req_name_str);
+    }
+    if (req_name_va != 0x820062ECu) {
+      ctx.r3.u64 = 0x820062ECu;  // "errorMissing"
+      __imp__sub_821E75A8(ctx, base);
+    }
+  }
 }
 
 // ============================================================================

@@ -242,9 +242,11 @@ REX_HOOK_RAW(sub_8254B2B8) {
 
 // ============================================================================
 // 5. Native EA::Thread::Mutex Fast Path (sub_8254B3F8 / sub_8254B480)
-// Delegates directly to rexkernel's guest-address-backed Rtl*CriticalSection
-// so mutex ownership stays 100% consistent with Condition::Wait and direct
-// RtlLeaveCriticalSection callers, while avoiding busy-polling on timed locks.
+// Delegates infinite-timeout locks directly to rexkernel's guest-address-backed
+// Rtl*CriticalSection so mutex ownership stays 100% consistent with Condition::Wait
+// and direct RtlLeaveCriticalSection callers. Finite-timeout locks delegate to the
+// original guest implementation so deadlines compare against guest ticks (sub_828C5C28)
+// rather than host GetTickCount().
 // ============================================================================
 
 REX_HOOK_RAW(sub_8254B3F8) {
@@ -266,25 +268,7 @@ REX_HOOK_RAW(sub_8254B3F8) {
     ctx.r3.u64 = cnt;
     return;
   }
-  for (;;) {
-    ctx.r3.u64 = mutex_va;
-    __imp__RtlTryEnterCriticalSection(ctx, base);
-    if (ctx.r3.u32 != 0u) {
-      const u32 cnt = REX_LOAD_U32(mutex_va + 32u) + 1u;
-      REX_STORE_U32(mutex_va + 32u, cnt);
-      n09::g_mutex_locks.fetch_add(1, std::memory_order_relaxed);
-      ctx.r3.u64 = cnt;
-      return;
-    }
-    if (ctx.stop_requested && ctx.stop_requested->load(std::memory_order_acquire)) {
-      throw rex::ThreadStop{};
-    }
-    if (timeout == 0u || (GetTickCount() + 10000u) >= timeout) {
-      ctx.r3.s64 = -2;
-      return;
-    }
-    n09::SleepHighResNs(500'000);
-  }
+  REX_MUSTTAIL return __imp__sub_8254B3F8(ctx, base);
 }
 
 REX_HOOK_RAW(sub_8254B480) {
