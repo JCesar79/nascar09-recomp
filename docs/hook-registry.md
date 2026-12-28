@@ -1,6 +1,6 @@
 # Hook Registry & Guest Address Reference
 
-Mechanically verified inventory of all **117 hooks** (`111 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) registered across `src/`.
+Mechanically verified inventory of all **126 hooks** (`120 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) registered across `src/`.
 
 ---
 
@@ -11,12 +11,13 @@ Mechanically verified inventory of all **117 hooks** (`111 REX_HOOK_RAW` + `6 RE
 | `src/nascar09_hooks.cpp` | 42 | 0 | **42** |
 | `src/threading/threading_hooks.cpp` | 18 | 6 | **24** |
 | `src/audio/rwac_codecs_native.cpp` | 20 | 0 | **20** |
+| `src/ai/ai_hooks.cpp` | 9 | 0 | **9** |
 | `src/io/native_inflate_hooks.cpp` | 8 | 0 | **8** |
 | `src/input/input_hooks.cpp` | 8 | 0 | **8** |
 | `src/gpu/graphics_hooks.cpp` | 8 | 0 | **8** |
 | `src/video/native_vp6_hooks.cpp` | 4 | 0 | **4** |
 | `src/profile/profile_hooks.cpp` | 3 | 0 | **3** |
-| **Total** | **111** | **6** | **117** |
+| **Total** | **120** | **6** | **126** |
 
 ---
 
@@ -192,6 +193,24 @@ All gated by `nascar09.native_rwac_dsp`.
 | `sub_828C55D0` | `XamUserGetName` (post-call override for `user_index == 0`) | `profile_name` (non-empty) |
 | `sub_828C8120` | `XamUserGetSigninInfo` (`X_USER_SIGNIN_INFO::name[16]` at `+24`) | `profile_name` (non-empty) |
 | `sub_828C5678` | `XUserReadGamerPictureByKey` / `XamReadTileToTexture` wrapper (WIC `D3DFMT_LIN_A8R8G8B8`) | `profile_avatar` (non-empty) |
+
+---
+
+## AI Overhaul — Phase 1 (`src/ai/ai_hooks.cpp`) (9)
+
+All gated by `ai_preset != "stock"` and `ai_bugfixes = true`.
+
+| Guest Address | Type | Role |
+| :--- | :--- | :--- |
+| `sub_821D5378` | `REX_HOOK_RAW` | Outside/inside pass lane selection fix (`FASTEST_LINE` bug; preserves live `f1`) |
+| `sub_821DD420` | `REX_HOOK_RAW` | Outside-pass `fabs(rel_x) <= -1.9f` sign bug fix, `COL_DRAFT` `FASTEST_LINE` support, `COL=8/9` blind merge guard |
+| `sub_821CFDF0` | `REX_HOOK_RAW` | Full 43-car 2D nearest-threat scanner + `IN_PITSTALL`/`RETIRED`/ID bounds filter |
+| `sub_821D5798` | `REX_HOOK_RAW` | Extend lookahead waypoint ring past `wp[7]` (`wp[8..10]`) after base fill |
+| `sub_821DC940` | `REX_HOOK_RAW` | Extend lookahead waypoint ring past `wp[7]` (`wp[8..10]`) + wrap-around passed/expired hazard clearing |
+| `sub_821D18F8` | `REX_HOOK_RAW` | Fix `TrackType == 3` `[+1.0, -1.0]` hazard width collapse + `0.85s` minimum TTL |
+| `sub_821D41A0` | `REX_HOOK_RAW` | Read-only-safe post-hook promoting `(-3.10 m, +3.10 m)` quarter-panel overlaps into `SIDE_L/R` |
+| `sub_821DA550` | `REX_HOOK_RAW` | Safe merge guard stripping blind `force=1` in green-flag on-track racing |
+| `sub_821DF6D0` | `REX_HOOK_RAW` | Safe rollback guard for blind direct `line_id` courtesy/block writes |
 
 ---
 

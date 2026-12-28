@@ -28,6 +28,7 @@ set(NASCAR09_HOST_SOURCES
   src/gpu/shader_precompile.cpp
   src/input/input_hooks.cpp
   src/profile/profile_hooks.cpp
+  src/ai/ai_hooks.cpp
 )
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.

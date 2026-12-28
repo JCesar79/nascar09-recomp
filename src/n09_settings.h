@@ -98,6 +98,46 @@ inline const char* InputPresetName(InputPreset p) noexcept {
   }
 }
 
+enum class AiPreset : i32 {
+  kStock = 0,
+  kEnhanced = 1,
+  kSimulation = 2,
+};
+
+enum class AiRubberBandingMode : i32 {
+  kOff = 0,
+  kMild = 1,
+  kStock = 2,
+};
+
+inline AiPreset ParseAiPreset(std::string_view text) noexcept {
+  if (EqualsIgnoreCase(text, "stock")) return AiPreset::kStock;
+  if (EqualsIgnoreCase(text, "simulation")) return AiPreset::kSimulation;
+  return AiPreset::kEnhanced;
+}
+
+inline AiRubberBandingMode ParseAiRubberBanding(std::string_view text) noexcept {
+  if (EqualsIgnoreCase(text, "mild")) return AiRubberBandingMode::kMild;
+  if (EqualsIgnoreCase(text, "stock")) return AiRubberBandingMode::kStock;
+  return AiRubberBandingMode::kOff;
+}
+
+inline const char* AiPresetName(AiPreset p) noexcept {
+  switch (p) {
+    case AiPreset::kStock: return "stock";
+    case AiPreset::kSimulation: return "simulation";
+    default: return "enhanced";
+  }
+}
+
+inline const char* AiRubberBandingName(AiRubberBandingMode m) noexcept {
+  switch (m) {
+    case AiRubberBandingMode::kMild: return "mild";
+    case AiRubberBandingMode::kStock: return "stock";
+    default: return "off";
+  }
+}
+
 // Hot-path lock-free mirrors synced via N09Settings::BindAtomics().
 inline std::atomic<bool> g_native_crt_math{true};
 inline std::atomic<bool> g_native_inflate{true};
@@ -134,6 +174,9 @@ inline std::atomic<f32> g_brake_sensitivity{0.0f};
 inline std::atomic<f32> g_brake_damping{-1.0f};
 inline std::atomic<f32> g_vibration_scale{-1.0f};
 inline std::atomic<bool> g_force_wheel_mode{false};
+inline std::atomic<i32> g_ai_preset{static_cast<i32>(AiPreset::kEnhanced)};
+inline std::atomic<i32> g_ai_rubber_banding{static_cast<i32>(AiRubberBandingMode::kOff)};
+inline std::atomic<bool> g_ai_bugfixes{true};
 
 // Profile name & custom avatar accessors (thread-safe; avoids changing internal save folder).
 void SetProfileName(std::string name);
@@ -153,6 +196,7 @@ void LogThreadingStats();
 void LogGraphicsStats();
 void LogInputStats();
 void LogProfileStats();
+void LogAiStats();
 
 class N09Settings : public rex::SettingOwner {
  public:
@@ -245,6 +289,12 @@ class N09Settings : public rex::SettingOwner {
               "Custom in-game driver / Xbox Live gamertag (max 15 ASCII chars; empty = default 'User')");
   REX_SETTING(std::string, profile_avatar, "",
               "Path to custom PNG/JPG/BMP gamerpic avatar image (center-cropped to 64x64; empty = default)");
+  REX_SETTING(std::string, ai_preset, "enhanced",
+              "AI overhaul preset (stock, enhanced, simulation)");
+  REX_SETTING(std::string, ai_rubber_banding, "off",
+              "AI rubber-banding mode (off, mild, stock)");
+  REX_SETTING(bool, ai_bugfixes, true,
+              "Enable Phase 1 retail AI bug fixes and 43-car threat scanning");
 
   void BindAtomics(std::vector<rex::ScopeGuard>& guards) {
     guards.push_back(native_crt_math.Bind([](const bool& v) {
@@ -359,6 +409,16 @@ class N09Settings : public rex::SettingOwner {
     }));
     guards.push_back(profile_avatar.Bind([](const std::string& v) {
       SetProfileAvatar(v);
+    }));
+    guards.push_back(ai_preset.Bind([](const std::string& v) {
+      g_ai_preset.store(static_cast<i32>(ParseAiPreset(v)), std::memory_order_relaxed);
+    }));
+    guards.push_back(ai_rubber_banding.Bind([](const std::string& v) {
+      g_ai_rubber_banding.store(static_cast<i32>(ParseAiRubberBanding(v)),
+                                std::memory_order_relaxed);
+    }));
+    guards.push_back(ai_bugfixes.Bind([](const bool& v) {
+      g_ai_bugfixes.store(v, std::memory_order_relaxed);
     }));
   }
 };

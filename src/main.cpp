@@ -154,6 +154,7 @@ class Nascar09App : public rex::app::TitleApp {
     n09::LogGraphicsStats();
     n09::LogInputStats();
     n09::LogProfileStats();
+    n09::LogAiStats();
     TitleApp::OnTitleUnload(title);
   }
 

@@ -14,19 +14,21 @@ This directory documents the engineering, reverse-engineering findings, runtime 
 | [graphics-hdr-and-display.md](graphics-hdr-and-display.md) | Xenos GPU backend configuration, native HDR luminance reduction, targeted `R32_FLOAT` SDK readback patch, Paint Booth custom car baking, startup shader pre-compilation, Hor+ aspect-ratio/HUD scaling, resolution scaling, and EA Apt *Quit to Desktop*. |
 | [runtime-stability-fixes.md](runtime-stability-fixes.md) | Root-cause analysis and fixes for track-entry `cache:` hangs, `OnLoad` races, pinned-shader teardown crashes (`PIT_CREW_TOOLS`), timed-mutex ticks, and `pmodel_error.txt` churn. |
 | [controller-and-wheel-pipeline.md](controller-and-wheel-pipeline.md) | Disassembly of NASCAR 09's 4-layer input stack and how the 8-hook native pipeline delivers responsive steering, throttle, brake, vibration, and racing wheel presets. |
+| [ai-overhaul.md](ai-overhaul.md) | Reverse-engineered 13-stage AI pipeline, 18 code-verified retail bugs/pitfalls, Phase 1 hook implementations, and Phases 2–4 roadmap. |
 | [launcher-and-profile.md](launcher-and-profile.md) | Standalone Direct2D + SDL3 Setup & Settings Launcher (`nascar09_launcher.exe`), adaptive controller button prompts, and the 3 custom driver name & gamerpic avatar hooks. |
 | [release-packaging.md](release-packaging.md) | Reproducible patched-SDK build script, portable release ZIP packager, verification gates, Windows version resources, tester requirements, and licensing breakdown. |
-| [hook-registry.md](hook-registry.md) | Mechanically verified registry of all **117** hooks (`111 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) grouped by source file, plus key guest addresses and struct offsets. |
+| [hook-registry.md](hook-registry.md) | Mechanically verified registry of all **126** hooks (`120 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) grouped by source file, plus key guest addresses and struct offsets. |
 
 ---
 
 ## At a Glance
 
 - **Recompilation toolkit:** ReXGlue SDK `v0.16.0` (AOT PowerPC → C++23 with Clang 22, `-march=x86-64-v3 -fno-math-errno`).
-- **Total runtime hooks:** **117** (`111` function-level `REX_HOOK_RAW` + `6` mid-function `REX_MIDASM_AT`).
+- **Total runtime hooks:** **126** (`120` function-level `REX_HOOK_RAW` + `6` mid-function `REX_MIDASM_AT`).
   - `src/nascar09_hooks.cpp`: **42**
   - `src/threading/threading_hooks.cpp`: **24** (`18 REX_HOOK_RAW` + `6 REX_MIDASM_AT`)
   - `src/audio/rwac_codecs_native.cpp`: **20**
+  - `src/ai/ai_hooks.cpp`: **9**
   - `src/io/native_inflate_hooks.cpp`: **8**
   - `src/input/input_hooks.cpp`: **8**
   - `src/gpu/graphics_hooks.cpp`: **8**
