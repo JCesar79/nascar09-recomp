@@ -3,6 +3,7 @@
 #include "launcher_config.h"
 #include "launcher_theme.h"
 #include "launcher_widgets.h"
+#include "../gpu/nvapi_profile.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -492,6 +493,8 @@ class LauncherApp {
     PROCESS_INFORMATION pi{};
     std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
     cmd_buf.push_back(L'\0');
+
+    (void)n09::EnsureNvidiaDrsProfile();
 
     if (CreateProcessW(game_exe.c_str(), cmd_buf.data(), nullptr, nullptr, FALSE, 0, nullptr,
                        exe_dir.c_str(), &si, &pi)) {

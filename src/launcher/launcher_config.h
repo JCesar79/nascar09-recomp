@@ -74,6 +74,7 @@ struct LauncherConfig {
   bool ai_racecraft = true;
   bool ai_controls = true;
   bool ai_fair_physics = true;
+  bool ai_strategy = true;
 
   // 5. Audio
   double apu_gain = 1.0;

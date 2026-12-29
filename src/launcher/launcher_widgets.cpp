@@ -378,7 +378,7 @@ void BuildTabRows(int tab_index, LauncherConfig& cfg, std::vector<SettingRow>& r
     case 3:  // AI
       rows.push_back(Section(L"AI OVERHAUL PRESET"));
       rows.push_back(CyclerStr(L"AI Preset",
-                               L"Enhanced enables all 4 AI overhaul phases; Simulation adds stricter fair physics & 3x tire wear; Stock restores retail Xbox 360 AI.",
+                               L"Enhanced enables all 5 AI overhaul phases; Simulation adds stricter fair physics, 3x tire wear & sharper mistakes; Stock restores retail Xbox 360 AI.",
                                &cfg.ai_preset,
                                {{"enhanced", L"Enhanced"},
                                 {"simulation", L"Simulation"},
@@ -403,6 +403,9 @@ void BuildTabRows(int tab_index, LauncherConfig& cfg, std::vector<SettingRow>& r
       rows.push_back(Toggle(L"Phase 4: Fair Physics & Tire Wear",
                             L"Enables realistic AI tire wear falloff (2x/55% Enhanced, 3x/45% Simulation) and compresses excessive high-difficulty AI grip/torque cheats.",
                             &cfg.ai_fair_physics));
+      rows.push_back(Toggle(L"Phase 5: Pit Strategy & Mistakes",
+                            L"Fixes last-lap tire pits & unconditional full-tank stops, enables 2-tire/splash stops, staggered pit cycles, split cautions, live qualifying rating & balanced loose-car mistakes.",
+                            &cfg.ai_strategy));
       break;
 
     case 4:  // AUDIO
@@ -920,13 +923,14 @@ void DrawAiSidePanel(const RenderContext& rc, const D2D1_RECT_F& r,
   phase_item(L"Phase 2: Racecraft & Drafting", !is_stock && cfg.ai_racecraft);
   phase_item(L"Phase 3: Controls, Caution & Spins", !is_stock && cfg.ai_controls);
   phase_item(L"Phase 4: Fair Physics & Tire Wear", fair_on);
+  phase_item(L"Phase 5: Pit Strategy & Mistakes", !is_stock && cfg.ai_strategy);
 
   y += 14.0f;
   rc.rt->DrawLine(D2D1::Point2F(lx, y), D2D1::Point2F(rx, y), b_rim, 1.0f);
   y += 14.0f;
   const wchar_t* note =
       L"Retail steering (sub_821D2F00), pathing, and race starts remain untouched for stability. "
-      L"Choosing Stock (Retail) bypasses all 23 AI overhaul hooks via tail-call for exact Xbox 360 parity.";
+      L"Choosing Stock (Retail) bypasses all 36 AI overhaul hooks via tail-call for exact Xbox 360 parity.";
   rc.rt->DrawText(note, static_cast<UINT32>(wcslen(note)), rc.fmt_small,
                   D2D1::RectF(lx, y, rx, r.bottom - 16), b_sub);
 

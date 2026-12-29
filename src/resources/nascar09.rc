@@ -17,13 +17,9 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "JCesar79"
-            VALUE "FileDescription", "NASCAR 09 Static Recompilation"
+            VALUE "FileDescription", "NASCAR 09"
             VALUE "FileVersion", "0.2.0"
-            VALUE "InternalName", "nascar09"
-            VALUE "LegalCopyright", "Copyright (c) 2026 JCesar (JCesar79) - MIT License"
-            VALUE "OriginalFilename", "nascar09.exe"
-            VALUE "ProductName", "NASCAR 09 Static Recompilation"
+            VALUE "ProductName", "NASCAR 09"
             VALUE "ProductVersion", "0.2.0"
         END
     END

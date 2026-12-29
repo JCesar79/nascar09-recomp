@@ -17,13 +17,9 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "JCesar79"
-            VALUE "FileDescription", "NASCAR 09 Setup & Settings Launcher"
+            VALUE "FileDescription", "NASCAR 09 Launcher"
             VALUE "FileVersion", "0.2.0"
-            VALUE "InternalName", "nascar09_launcher"
-            VALUE "LegalCopyright", "Copyright (c) 2026 JCesar (JCesar79) - MIT License"
-            VALUE "OriginalFilename", "nascar09_launcher.exe"
-            VALUE "ProductName", "NASCAR 09 Static Recompilation"
+            VALUE "ProductName", "NASCAR 09 Launcher"
             VALUE "ProductVersion", "0.2.0"
         END
     END

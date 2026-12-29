@@ -350,6 +350,7 @@ void ResetTabToDefaults(LauncherConfig& cfg, int tab_index) {
       cfg.ai_racecraft = def.ai_racecraft;
       cfg.ai_controls = def.ai_controls;
       cfg.ai_fair_physics = def.ai_fair_physics;
+      cfg.ai_strategy = def.ai_strategy;
       break;
     case 4:  // Audio
       cfg.apu_gain = def.apu_gain;
@@ -514,6 +515,7 @@ bool LoadConfig(LauncherConfig& cfg, const std::filesystem::path& exe_dir) {
       else if (key == "ai_preset") cfg.ai_preset = ToLower(ParseTomlString(raw_val));
       else if (key == "ai_racecraft") cfg.ai_racecraft = ParseBool(raw_val, true);
       else if (key == "ai_rubber_banding") cfg.ai_rubber_banding = ToLower(ParseTomlString(raw_val));
+      else if (key == "ai_strategy") cfg.ai_strategy = ParseBool(raw_val, true);
       else if (key == "native_crt_math") cfg.native_crt_math = ParseBool(raw_val, true);
       else if (key == "native_inflate") cfg.native_inflate = ParseBool(raw_val, true);
       else if (key == "native_vp6") cfg.native_vp6 = ParseBool(raw_val, true);
@@ -687,6 +689,7 @@ bool SaveConfig(const LauncherConfig& cfg, const std::filesystem::path& exe_dir,
   os << "ai_preset = " << QuoteTomlString(cfg.ai_preset) << "\n";
   os << "ai_racecraft = " << (cfg.ai_racecraft ? "true" : "false") << "\n";
   os << "ai_rubber_banding = " << QuoteTomlString(cfg.ai_rubber_banding) << "\n";
+  os << "ai_strategy = " << (cfg.ai_strategy ? "true" : "false") << "\n";
   os << "apt_quit_menu = " << (cfg.apt_quit_menu ? "true" : "false") << "\n";
   os << "aspect_ratio = " << QuoteTomlString(cfg.aspect_ratio) << "\n";
   os << "brake_damping = " << FmtDouble(cfg.brake_damping) << "\n";

@@ -78,7 +78,7 @@ endif ()
 
 if (WIN32)
   target_compile_definitions(nascar09_common PRIVATE _CRT_SECURE_NO_WARNINGS)
-  target_link_libraries(nascar09 PRIVATE Synchronization windowscodecs ole32)
+  target_link_libraries(nascar09 PRIVATE Synchronization windowscodecs ole32 dxgi d3d12)
   target_link_options(nascar09 PRIVATE -Wl,/MAP)
 endif ()
 

@@ -12,12 +12,33 @@
 #include <rex/settings_registry.h>
 
 #include "generated/default/nascar09_init.h"
+#include "gpu/nvapi_profile.h"
 #include "gpu/shader_precompile.h"
 #include "n09_settings.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <dxgi.h>
+#include <d3d12.h>
+
+// Note: NvOptimusEnablement and AmdPowerXpressRequestHighPerformance are
+// already exported by ReXGlue's generated nascar09_optimus.cpp.
+#endif
 
 class Nascar09App : public rex::app::TitleApp {
  public:
   Nascar09App() : TitleApp("nascar09", GetRecompiledModule()) {
+#ifdef _WIN32
+    // Keep static PE imports for dxgi.dll and d3d12.dll alive without calling
+    // them so overlays (NVIDIA Overlay / FrameView, Discord, RTSS, OBS, Game
+    // Bar) attach at process load time before ReXGlue creates the swapchain.
+    if (volatile bool anchor = false; anchor) {
+      IDXGIFactory1* fac = nullptr;
+      (void)CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&fac));
+      (void)D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr);
+    }
+#endif
+    nvapi_drs_result_ = n09::EnsureNvidiaDrsProfile();
     settings_.BindAtomics(setting_guards_);
   }
 
@@ -35,6 +56,7 @@ class Nascar09App : public rex::app::TitleApp {
       if (auto reg = settings.Register(settings_); !reg) return reg;
       settings_registered_ = true;
     }
+    (void)settings.SetText(rex::SettingLayer::kTitle, "ui.title", "NASCAR 09");
     (void)settings.SetText(rex::SettingLayer::kTitle, "gpu.d3d12.render_target_path", "rtv");
     (void)settings.SetText(rex::SettingLayer::kTitle, "gpu.xenos.readback_resolve", "full");
     (void)settings.SetText(rex::SettingLayer::kTitle, "gpu.xenos.readback_resolve_format", "36");
@@ -70,6 +92,8 @@ class Nascar09App : public rex::app::TitleApp {
     }
 
     n09::SetQuitCallback([this]() { this->RequestShutdown(); });
+    REXLOG_INFO("[N09] NVAPI DRS profile: {} (rc={})", nvapi_drs_result_.detail,
+                nvapi_drs_result_.nvapi_status);
     n09::PrepareShaderPrecompileCache(title);
 
     if (n09::g_aspect_ratio_auto.load(std::memory_order_relaxed)) {
@@ -160,6 +184,7 @@ class Nascar09App : public rex::app::TitleApp {
 
  private:
   n09::N09Settings settings_;
+  n09::NvDrsRegisterResult nvapi_drs_result_{};
   bool settings_registered_ = false;
   std::vector<rex::ScopeGuard> setting_guards_;
 };

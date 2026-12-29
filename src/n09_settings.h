@@ -180,6 +180,7 @@ inline std::atomic<bool> g_ai_bugfixes{true};
 inline std::atomic<bool> g_ai_racecraft{true};
 inline std::atomic<bool> g_ai_controls{true};
 inline std::atomic<bool> g_ai_fair_physics{true};
+inline std::atomic<bool> g_ai_strategy{true};
 
 // Profile name & custom avatar accessors (thread-safe; avoids changing internal save folder).
 void SetProfileName(std::string name);
@@ -304,6 +305,8 @@ class N09Settings : public rex::SettingOwner {
               "Enable Phase 3 retail AI controls, caution/pit awareness, and spin recovery");
   REX_SETTING(bool, ai_fair_physics, true,
               "Enable Phase 4 fair AI tire wear falloff and balanced high-difficulty physics");
+  REX_SETTING(bool, ai_strategy, true,
+              "Enable Phase 5 pit strategy, 2-tire/splash stops, staggered pit cycles, split cautions, live qualifying rating & driver mistakes");
 
   void BindAtomics(std::vector<rex::ScopeGuard>& guards) {
     guards.push_back(native_crt_math.Bind([](const bool& v) {
@@ -437,6 +440,9 @@ class N09Settings : public rex::SettingOwner {
     }));
     guards.push_back(ai_fair_physics.Bind([](const bool& v) {
       g_ai_fair_physics.store(v, std::memory_order_relaxed);
+    }));
+    guards.push_back(ai_strategy.Bind([](const bool& v) {
+      g_ai_strategy.store(v, std::memory_order_relaxed);
     }));
   }
 };
