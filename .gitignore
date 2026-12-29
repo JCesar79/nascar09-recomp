@@ -1,5 +1,5 @@
 # Game assets and dumps (NEVER commit copyrighted game files)
-assets/
+/assets/
 *.xex
 *.ast
 *.iso

@@ -18,6 +18,8 @@ This directory documents the engineering, reverse-engineering findings, runtime 
 | [launcher-and-profile.md](launcher-and-profile.md) | Standalone Direct2D + SDL3 Setup & Settings Launcher (`nascar09_launcher.exe`, 7 tabs incl. AI), adaptive controller button prompts, and the 3 custom driver name & gamerpic avatar hooks. |
 | [release-packaging.md](release-packaging.md) | Reproducible patched-SDK build script, portable release ZIP packager, verification gates, Windows version resources, tester requirements, and licensing breakdown. |
 | [hook-registry.md](hook-registry.md) | Mechanically verified registry of all **142** hooks (`136 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) grouped by source file, plus key guest addresses and struct offsets. |
+| [assets/README.md](assets/README.md) | Comprehensive, empirically verified technical reference of all **47,543** NASCAR 09 assets split across 8 in-game subsystem guides (`BGFA`, vehicles, textures, `.RSF` models, tracks, audio/video, EA Apt UI, configs). |
+| [content-manager-plan.md](content-manager-plan.md) | Master architectural blueprint for the zero-headache **NASCAR 09 Content Manager** (`nascar09_content_manager.exe`), zero-repack VFS overlay deployment, and native format converter suite. |
 
 ---
 
