@@ -58,8 +58,15 @@ foreach ($exe in @('nascar09.exe', 'nascar09_launcher.exe')) {
 $crtPattern = '^(vcruntime|msvcp|concrt).*\.dll$'
 $runtimeDlls = Get-ChildItem -Path $BuildDir -Filter '*.dll' -File | Where-Object {
     $name = $_.Name
-    if ($name -like '*d.dll' -or $name -like '*rd.dll' -or $name -like '*.orig') {
+    if ($name -like '*.orig') {
         return $false
+    }
+    if ($name -imatch '(rd|d)\.dll$') {
+        $releaseSibling = $name -ireplace '(rd|d)\.dll$', '.dll'
+        if ((Test-Path (Join-Path $BuildDir $releaseSibling)) -or
+            (Test-Path (Join-Path (Join-Path $SdkRoot 'bin') $releaseSibling))) {
+            return $false
+        }
     }
     if (-not $IncludeVcRedist -and ($name -imatch $crtPattern)) {
         return $false
@@ -108,6 +115,92 @@ foreach ($gpuDll in @('rexgpu-xenos-d3d12.dll', 'rexgpu-xenos-vulkan.dll')) {
     }
 }
 Write-Host "Patched HDR DLL gate: PASSED"
+
+# 4b. Runtime DLL dependency gate (verify PE imports of exes and staged rex*.dll)
+function Get-PeImportedDlls {
+    param([string]$Path)
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $peOff = [System.BitConverter]::ToUInt32($bytes, 0x3C)
+    $numSec = [System.BitConverter]::ToUInt16($bytes, $peOff + 6)
+    $optSize = [System.BitConverter]::ToUInt16($bytes, $peOff + 20)
+    $optOff = $peOff + 24
+    $magic = [System.BitConverter]::ToUInt16($bytes, $optOff)
+    $ddOff = if ($magic -eq 0x020B) { 112 } elseif ($magic -eq 0x010B) { 96 } else { return @() }
+    $impRva = [System.BitConverter]::ToUInt32($bytes, $optOff + $ddOff + 8)
+    if ($impRva -eq 0) { return @() }
+
+    $secOff = $optOff + $optSize
+    $sections = New-Object System.Collections.Generic.List[object]
+    for ($i = 0; $i -lt $numSec; $i++) {
+        $o = $secOff + $i * 40
+        $sections.Add([PSCustomObject]@{
+            VSize = [System.BitConverter]::ToUInt32($bytes, $o + 8)
+            VAddr = [System.BitConverter]::ToUInt32($bytes, $o + 12)
+            RSize = [System.BitConverter]::ToUInt32($bytes, $o + 16)
+            RPtr  = [System.BitConverter]::ToUInt32($bytes, $o + 20)
+        })
+    }
+
+    function Convert-RvaToOff([uint32]$rva) {
+        foreach ($s in $sections) {
+            $span = [Math]::Max($s.VSize, $s.RSize)
+            if ($rva -ge $s.VAddr -and $rva -lt ($s.VAddr + $span)) {
+                return [int]($s.RPtr + ($rva - $s.VAddr))
+            }
+        }
+        return -1
+    }
+
+    $impOff = Convert-RvaToOff $impRva
+    if ($impOff -lt 0) { return @() }
+
+    $dlls = New-Object System.Collections.Generic.List[string]
+    while ($impOff + 20 -le $bytes.Length) {
+        $origThunk = [System.BitConverter]::ToUInt32($bytes, $impOff)
+        $nameRva = [System.BitConverter]::ToUInt32($bytes, $impOff + 12)
+        $firstThunk = [System.BitConverter]::ToUInt32($bytes, $impOff + 16)
+        if ($origThunk -eq 0 -and $nameRva -eq 0 -and $firstThunk -eq 0) { break }
+        if ($nameRva -ne 0) {
+            $nameOff = Convert-RvaToOff $nameRva
+            if ($nameOff -ge 0) {
+                $end = $nameOff
+                while ($end -lt $bytes.Length -and $bytes[$end] -ne 0) { $end++ }
+                $dlls.Add([System.Text.Encoding]::ASCII.GetString($bytes, $nameOff, $end - $nameOff))
+            }
+        }
+        $impOff += 20
+    }
+    return $dlls
+}
+
+$stagedFiles = Get-ChildItem -Path $StageDir -File | Where-Object {
+    $_.Name -ieq 'nascar09.exe' -or $_.Name -ieq 'nascar09_launcher.exe' -or $_.Name -ilike 'rex*.dll'
+}
+$stagedNames = @{}
+foreach ($sf in (Get-ChildItem -Path $StageDir -Filter '*.dll' -File)) {
+    $stagedNames[$sf.Name.ToLowerInvariant()] = $true
+}
+$verifiedDeps = @{}
+$missingDeps = New-Object System.Collections.Generic.List[string]
+foreach ($bin in $stagedFiles) {
+    foreach ($imp in (Get-PeImportedDlls -Path $bin.FullName)) {
+        if ($imp -imatch '^(rex.*|sdl3|tracyclient)\.dll$') {
+            $key = $imp.ToLowerInvariant()
+            $verifiedDeps[$key] = $true
+            if (-not $stagedNames.ContainsKey($key)) {
+                $missingDeps.Add("$($bin.Name) -> $imp")
+            }
+        }
+    }
+}
+if (-not $stagedNames.ContainsKey('rexhid.dll')) {
+    $missingDeps.Add('required -> rexhid.dll')
+}
+if ($missingDeps.Count -gt 0) {
+    $detail = ($missingDeps | Sort-Object -Unique) -join ', '
+    throw "RUNTIME DLL GATE FAILED: Missing imported runtime DLL(s): $detail"
+}
+Write-Host "Runtime DLL dependency gate: PASSED ($($verifiedDeps.Count) DLLs verified)"
 
 # 5. Shader pre-compilation manifests (copyright-clean)
 $SrcShaders = Join-Path $RepoRoot 'data\shaders'
