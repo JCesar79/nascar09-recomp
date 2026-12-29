@@ -13,12 +13,13 @@ Every overhaul phase is controlled from `[nascar09]` in `nascar09.toml` (`src/n0
 | Setting | Default | Values | Purpose |
 | :--- | :--- | :--- | :--- |
 | `ai_preset` | `"enhanced"` | `"stock"`, `"enhanced"`, `"simulation"` | Master preset. `"stock"` bypasses all AI hooks via `REX_MUSTTAIL` for exact retail Xbox 360 parity. |
-| `ai_rubber_banding` | `"off"` | `"off"`, `"mild"`, `"stock"` | Rubber-banding mode (wired in Phase 4). |
+| `ai_rubber_banding` | `"off"` | `"off"`, `"mild"`, `"stock"` | Controls EA `SpeedComp` rubber-banding (`off` = true pace, `mild` = `0.35×` clamped `±2.5%`, `stock` = retail slingshot). |
 | `ai_bugfixes` | `true` | `true` / `false` | Enables Phase 1 retail AI bug fixes and 43-car threat scanning. |
 | `ai_racecraft` | `true` | `true` / `false` | Enables Phase 2 retail AI racecraft expansion (groove blender, driver ratings, drafting, aero tight, slipstream parity). |
 | `ai_controls` | `true` | `true` / `false` | Enables Phase 3 retail AI controls smoothness, caution/pit spacing, and spin recovery. |
+| `ai_fair_physics` | `true` | `true` / `false` | Enables Phase 4 fair AI tire wear falloff and balanced high-difficulty physics scaling. |
 
-At unload, `n09::LogAiStats()` logs a `[AI] Stats:` summary line with live counters for every Phase 1–3 hook.
+At unload, `n09::LogAiStats()` logs a `[AI] Stats:` summary line with live counters for every Phase 1–4 hook.
 
 ---
 
@@ -165,13 +166,34 @@ Retail steering (`sub_821D2F00`) and the steering slew filter (`sub_82332F28`) a
 | `sub_82298660` | `REX_HOOK_RAW` | Rate-limited (`<= 64`) `[AI] FlagState: prev={} -> next={} trigger_car={}` logger. |
 | `sub_822901B8` | `REX_HOOK_RAW` | Rate-limited (`<= 32`) `[AI] CautionDetect: car_id={} reason={} mode={} speed={:.2f} flag={}` logger on non-zero return from `sub_8229DE20` (`lr == 0x8229DF38`). |
 
-### Diagnostics Counters (`LogAiStats` — 25 Counters)
+### Diagnostics Counters (`LogAiStats` — 29 Counters)
 - **Phase 1:** `outside_lane_fixed`, `outside_pass_brake_fixed`, `draft_fastest_line_fixed`, `scanner_runs`, `waypoints_extended`, `hazards_fixed`, `hazards_cleared_past`, `blind_merges_prevented`
 - **Phase 2:** `groove_blends`, `draft_partners`, `draft_runs`, `battles`, `bump_and_runs`, `intimidations_yielded`, `deadzone_passes`, `dab08_wp_fixed`, `aero_tight`, `slipstream_synced`, `clutch_moves`
 - **Phase 3:** `brake_drag_fixed`, `throttle_cliffs_smoothed`, `caution_catchups_fixed`, `caution_pit_avoids`, `caution_spins_detected`, `unsafe_rejoins_held`
+- **Phase 4:** `rubber_band_blocked`, `rubber_band_damped`, `tire_wear_ticks`, `fair_physics_scaled`
 
 ---
 
-## 7. Remaining Roadmap (Phase 4)
+## 7. Phase 4 Implementation (`ai_rubber_banding`, `ai_fair_physics` & Launcher AI Tab)
 
-- **Phase 4 — Anti-Rubber-Banding, Fair Physics & Launcher Integration:** `SpeedComp` off/mild/stock modes (`sub_82238C00`, `sub_8223B508`), fair AI physics/tire wear (`sub_82359F40`, `sub_82362220`, `sub_823666F8`, `sub_8221BBD0`), Launcher AI tab & presets.
+Phase 4 completes the initial 4-phase overhaul by removing artificial rubber-banding, restoring meaningful AI tire wear falloff, and capping hidden high-difficulty physics cheats without modifying `sub_82338D90` (`AITorqueStab`), retail steering, pathing, or race starts.
+
+| Hook | Type | Toggle | Improvement Summary |
+| :--- | :--- | :--- | :--- |
+| `sub_82231B78` | `REX_HOOK_RAW` | `ai_rubber_banding` | Intercepts `SpeedComp` per-car AI multiplier (`car+0xF88`). `"off"` locks `1.0f`; `"mild"` applies `0.35×` retail delta clamped to `±2.5%`; `"stock"` passes through to retail. |
+| `sub_8223B740` | `REX_HOOK_RAW` | `ai_rubber_banding` | Scales the player `SpeedComp` assist blend factor (`f1` into `sc+84..100`): `"off"` sets `0.0`; `"mild"` scales by `0.35×`; `"stock"` passes through. |
+| `sub_82362220` | `REX_HOOK_RAW` | `ai_fair_physics` | AI-only (`veh+0x3AB4 == 4`) tire wear (`veh+16356+w*280`) and grip (`veh+16336+w*280`) falloff. Temporarily lifts inputs below `0.70f` to `0.80f` before the retail call to prevent the `0.6875f` clamp from snapping wear back up and to measure the true single-tick delta; applies `2×` rate / `0.55f` floor (`enhanced`) or `3×` rate / `0.45f` floor (`simulation`) while preserving Tire Wear = Off (`delta == 0`). |
+| `sub_82359F40` | `REX_HOOK_RAW` | `ai_fair_physics` | Compresses hidden `AIStrength > 100` grip/torque/gear scaling (`f1 > 1.0`): `enhanced` compresses excess by `0.70×` capped at `1.08×`; `simulation` compresses excess by `0.35×` capped at `1.03×`. |
+
+`sub_82338D90` (`AITorqueStab`) is intentionally left untouched to avoid destabilizing AI chassis dynamics across oval banking and bumps.
+
+All six `ai_*` settings are exposed in the standalone Launcher's **AI** tab (`src/launcher/`) with a live **AI Overhaul Status** side panel.
+
+---
+
+## 8. Future Structural Extensions
+
+Phases 1–4 are complete as of `v0.2.0`. Potential future enhancements that structurally fit without rewriting EA's core pipeline include:
+- Decoupling internal player & AI physics rates for >30 Hz simulation ticks at 1× game speed.
+- Additional track-type tuning for dormant `OP_*` pack states and pit strategy variance.
+- Optional per-car skill/consistency tuning layered cleanly on top of the existing `AiController` ratings.

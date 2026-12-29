@@ -67,7 +67,15 @@ struct LauncherConfig {
   bool shared_pads = false;
   bool mnk_mode = false;
 
-  // 4. Audio
+  // 4. AI
+  std::string ai_preset = "enhanced";      // enhanced, simulation, stock
+  std::string ai_rubber_banding = "off";   // off, mild, stock
+  bool ai_bugfixes = true;
+  bool ai_racecraft = true;
+  bool ai_controls = true;
+  bool ai_fair_physics = true;
+
+  // 5. Audio
   double apu_gain = 1.0;
   bool apu_mute = false;
   bool apu_mute_unfocused = false;
@@ -78,13 +86,13 @@ struct LauncherConfig {
   double apu_peak_limit = 0.0;
   int apu_max_queued_frames = 8;
 
-  // 5. Profile
+  // 6. Profile
   std::string profile_name;
   std::string profile_avatar;
   int user_language = 1;
   int user_country = 103;
 
-  // 6. Advanced
+  // 7. Advanced
   bool native_crt_math = true;
   bool native_inflate = true;
   bool native_vp6 = true;

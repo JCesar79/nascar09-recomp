@@ -375,7 +375,37 @@ void BuildTabRows(int tab_index, LauncherConfig& cfg, std::vector<SettingRow>& r
                                &cfg.brake_damping, -0.05, 1.0, 0.05, true, true));
       break;
 
-    case 3:  // AUDIO
+    case 3:  // AI
+      rows.push_back(Section(L"AI OVERHAUL PRESET"));
+      rows.push_back(CyclerStr(L"AI Preset",
+                               L"Enhanced enables all 4 AI overhaul phases; Simulation adds stricter fair physics & 3x tire wear; Stock restores retail Xbox 360 AI.",
+                               &cfg.ai_preset,
+                               {{"enhanced", L"Enhanced"},
+                                {"simulation", L"Simulation"},
+                                {"stock", L"Stock (Retail)"}}));
+      rows.push_back(CyclerStr(L"Rubber-Banding (SpeedComp)",
+                               L"Controls EA's SpeedComp field-wide rubber-banding: Off = true pace, Mild = gentle +-2.5% pack keeping, Stock = retail slingshot.",
+                               &cfg.ai_rubber_banding,
+                               {{"off", L"Off (True Pace)"},
+                                {"mild", L"Mild (+-2.5%)"},
+                                {"stock", L"Stock (Retail)"}}));
+
+      rows.push_back(Section(L"AI OVERHAUL PHASES"));
+      rows.push_back(Toggle(L"Phase 1: Bug Fixes & Threat Scan",
+                            L"Fixes outside-pass sign/lane bugs, 43-car 2D scanning, >179 mph waypoints, quarter-panel awareness, and blind merges.",
+                            &cfg.ai_bugfixes));
+      rows.push_back(Toggle(L"Phase 2: Racecraft & Drafting",
+                            L"Revives FASTEST_LINE groove blending, wires driver ratings (Courtesy/Reputation/Fitness/Intimidation/Status), Speedway drafting, subtle aero tight & slipstream parity.",
+                            &cfg.ai_racecraft));
+      rows.push_back(Toggle(L"Phase 3: Controls, Caution & Spins",
+                            L"Eliminates brake+throttle drag, smooths overspeed cliffs (preserving retail TC/ABS & steering), fixes caution/pit spacing & >100m catch-up, and holds unsafe spin rejoins.",
+                            &cfg.ai_controls));
+      rows.push_back(Toggle(L"Phase 4: Fair Physics & Tire Wear",
+                            L"Enables realistic AI tire wear falloff (2x/55% Enhanced, 3x/45% Simulation) and compresses excessive high-difficulty AI grip/torque cheats.",
+                            &cfg.ai_fair_physics));
+      break;
+
+    case 4:  // AUDIO
       rows.push_back(Section(L"OUTPUT & MIXING"));
       rows.push_back(SliderDbl(L"Master Volume",
                                L"Overall audio output gain (100% = retail level).",
@@ -408,7 +438,7 @@ void BuildTabRows(int tab_index, LauncherConfig& cfg, std::vector<SettingRow>& r
                                &cfg.apu_max_queued_frames, 4, 16, 1, false, L" frames"));
       break;
 
-    case 4:  // PROFILE
+    case 5:  // PROFILE
       rows.push_back(Section(L"DRIVER IDENTITY"));
       rows.push_back(TextRow(L"Driver / Gamertag",
                              L"Custom in-game Xbox Live name (max 15 ASCII chars). Keeps existing save folders intact.",
@@ -449,7 +479,7 @@ void BuildTabRows(int tab_index, LauncherConfig& cfg, std::vector<SettingRow>& r
                                 {89, L"Spain"}}));
       break;
 
-    case 5:  // ADVANCED
+    case 6:  // ADVANCED
       rows.push_back(Section(L"NATIVE x86-64 LIFTS"));
       rows.push_back(Toggle(L"Native CRT / Math / Matrix",
                             L"Replaces hot leaf CRT, string, math, and 3x4 affine matrix routines with AVX2/FMA.",
@@ -499,7 +529,7 @@ void BuildTabRows(int tab_index, LauncherConfig& cfg, std::vector<SettingRow>& r
                             L"Enables extra ReXGlue GPU timing instrumentation for profiling.",
                             &cfg.perf_gpu_timing));
       rows.push_back(ActionRow(L"Factory Reset Settings",
-                               L"Resets all graphics, controls, audio, profile, and advanced options to recommended defaults.",
+                               L"Resets all graphics, controls, AI, audio, profile, and advanced options to recommended defaults.",
                                L"RESET ALL", [act] { act(kActResetAll); }));
       break;
     default:
@@ -814,6 +844,94 @@ void DrawControlsSidePanel(const RenderContext& rc, const D2D1_RECT_F& r,
   b_card->Release(); b_rim->Release(); b_grid->Release();
   b_red->Release(); b_grn->Release(); b_amb->Release();
   b_txt->Release(); b_sub->Release();
+}
+
+void DrawAiSidePanel(const RenderContext& rc, const D2D1_RECT_F& r,
+                     const LauncherConfig& cfg) {
+  auto* b_card = MakeBrush(rc.rt, theme::kCardBg);
+  auto* b_rim = MakeBrush(rc.rt, theme::kBorderDim);
+  auto* b_red = MakeBrush(rc.rt, theme::kCrimsonBright);
+  auto* b_txt = MakeBrush(rc.rt, theme::kTextPrimary);
+  auto* b_sub = MakeBrush(rc.rt, theme::kTextSecondary);
+  auto* b_good = MakeBrush(rc.rt, theme::kGood);
+  auto* b_warn = MakeBrush(rc.rt, theme::kWarn);
+  auto* b_deep = MakeBrush(rc.rt, theme::kPanelBgDeep);
+
+  rc.rt->FillRectangle(r, b_card);
+  rc.rt->DrawRectangle(r, b_rim, 1.0f);
+  rc.rt->FillRectangle(D2D1::RectF(r.left, r.top, r.right, r.top + 3.0f), b_red);
+
+  const float lx = r.left + 16.0f;
+  const float rx = r.right - 16.0f;
+  float y = r.top + 14.0f;
+  rc.rt->DrawText(L"AI OVERHAUL STATUS", 18, rc.fmt_section, D2D1::RectF(lx, y, rx, y + 22), b_txt);
+  y += 30.0f;
+
+  const bool is_stock = (cfg.ai_preset == "stock");
+  const bool is_sim = (cfg.ai_preset == "simulation");
+  std::wstring badge = is_stock ? L"STOCK RETAIL" : (is_sim ? L"SIMULATION" : L"ENHANCED");
+  D2D1_RECT_F br = D2D1::RectF(lx, y, rx, y + 34.0f);
+  rc.rt->FillRectangle(br, b_deep);
+  rc.rt->DrawRectangle(br, is_stock ? b_warn : b_red, 1.2f);
+  rc.rt->DrawText(badge.c_str(), static_cast<UINT32>(badge.size()), rc.fmt_tab, br,
+                  is_stock ? b_warn : b_good);
+  y += 46.0f;
+
+  auto kv = [&](const wchar_t* k, const wchar_t* v, ID2D1Brush* vbr) {
+    rc.rt->DrawText(k, static_cast<UINT32>(wcslen(k)), rc.fmt_small,
+                    D2D1::RectF(lx, y, lx + 128, y + 20), b_sub);
+    rc.fmt_small->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+    rc.rt->DrawText(v, static_cast<UINT32>(wcslen(v)), rc.fmt_small,
+                    D2D1::RectF(lx + 110, y, rx, y + 20), vbr);
+    rc.fmt_small->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    y += 22.0f;
+  };
+
+  const wchar_t* rb_txt = (is_stock || cfg.ai_rubber_banding == "stock") ? L"STOCK"
+                          : (cfg.ai_rubber_banding == "mild")            ? L"MILD (+-2.5%)"
+                                                                         : L"OFF";
+  ID2D1Brush* rb_br = (is_stock || cfg.ai_rubber_banding == "stock") ? b_warn : b_good;
+  kv(L"SpeedComp", rb_txt, rb_br);
+
+  const bool fair_on = !is_stock && cfg.ai_fair_physics;
+  const wchar_t* wear_txt = !fair_on ? L"Retail / 68.75% Floor"
+                          : is_sim   ? L"3x Rate / 45% Floor"
+                                     : L"2x Rate / 55% Floor";
+  kv(L"AI Tire Wear", wear_txt, fair_on ? b_good : b_sub);
+
+  const wchar_t* diff_txt = !fair_on ? L"Retail Uncapped"
+                          : is_sim   ? L"Fair Cap <= 1.03x"
+                                     : L"Soft Cap <= 1.08x";
+  kv(L"Difficulty Scaling", diff_txt, fair_on ? b_good : b_sub);
+
+  y += 10.0f;
+  rc.rt->DrawLine(D2D1::Point2F(lx, y), D2D1::Point2F(rx, y), b_rim, 1.0f);
+  y += 14.0f;
+  rc.rt->DrawText(L"ACTIVE MODULES", 14, rc.fmt_section, D2D1::RectF(lx, y, rx, y + 22), b_txt);
+  y += 26.0f;
+
+  auto phase_item = [&](const wchar_t* name, bool on) {
+    rc.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(lx + 4, y + 8), 4, 4), on ? b_good : b_sub);
+    rc.rt->DrawText(name, static_cast<UINT32>(wcslen(name)), rc.fmt_small,
+                    D2D1::RectF(lx + 14, y, rx, y + 20), on ? b_txt : b_sub);
+    y += 22.0f;
+  };
+  phase_item(L"Phase 1: Bug Fixes & Threat Scan", !is_stock && cfg.ai_bugfixes);
+  phase_item(L"Phase 2: Racecraft & Drafting", !is_stock && cfg.ai_racecraft);
+  phase_item(L"Phase 3: Controls, Caution & Spins", !is_stock && cfg.ai_controls);
+  phase_item(L"Phase 4: Fair Physics & Tire Wear", fair_on);
+
+  y += 14.0f;
+  rc.rt->DrawLine(D2D1::Point2F(lx, y), D2D1::Point2F(rx, y), b_rim, 1.0f);
+  y += 14.0f;
+  const wchar_t* note =
+      L"Retail steering (sub_821D2F00), pathing, and race starts remain untouched for stability. "
+      L"Choosing Stock (Retail) bypasses all 23 AI overhaul hooks via tail-call for exact Xbox 360 parity.";
+  rc.rt->DrawText(note, static_cast<UINT32>(wcslen(note)), rc.fmt_small,
+                  D2D1::RectF(lx, y, rx, r.bottom - 16), b_sub);
+
+  b_card->Release(); b_rim->Release(); b_red->Release();
+  b_txt->Release(); b_sub->Release(); b_good->Release(); b_warn->Release(); b_deep->Release();
 }
 
 void DrawProfileSidePanel(const RenderContext& rc, const D2D1_RECT_F& r,

@@ -31,10 +31,10 @@
 namespace n09l {
 namespace {
 
-constexpr const wchar_t* kTabNames[6] = {
-    L"SETUP", L"GRAPHICS", L"CONTROLS", L"AUDIO", L"PROFILE", L"ADVANCED",
+constexpr const wchar_t* kTabNames[7] = {
+    L"SETUP", L"GRAPHICS", L"CONTROLS", L"AI", L"AUDIO", L"PROFILE", L"ADVANCED",
 };
-constexpr int kTabCount = 6;
+constexpr int kTabCount = 7;
 constexpr float kRowHeight = 42.0f;
 constexpr float kSectionHeight = 32.0f;
 constexpr float kHeaderH = 92.0f;
@@ -528,7 +528,7 @@ class LauncherApp {
         }
       };
       mk_fmt(&rc.fmt_title, 26.0f, DWRITE_FONT_WEIGHT_BOLD);
-      mk_fmt(&rc.fmt_tab, 15.0f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
+      mk_fmt(&rc.fmt_tab, 14.0f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
       mk_fmt(&rc.fmt_section, 13.0f, DWRITE_FONT_WEIGHT_BOLD);
       mk_fmt(&rc.fmt_row, 15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
       mk_fmt(&rc.fmt_value, 14.5f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -673,7 +673,7 @@ class LauncherApp {
         if (editing_text) {
           editing_text = false;
           if (active_tab == 0) RefreshDump();
-          if (active_tab == 4) ReloadAvatarBitmap();
+          if (active_tab == 5) ReloadAvatarBitmap();
         } else if (dirty) {
           if (now - back_warn_tick < 3000 && back_warn_tick != 0) {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -808,8 +808,8 @@ class LauncherApp {
     theme::GetShoulderLabels(pad.glyph_style, lb_lbl, rb_lbl, start_lbl);
 
     const float tab_w = pad.controller_mode
-                            ? std::min(116.0f, (W - 446.0f) / kTabCount - 5.0f)
-                            : std::min(126.0f, (W - 360.0f) / kTabCount - 6.0f);
+                            ? std::min(104.0f, (W - 420.0f) / kTabCount - 5.0f)
+                            : std::min(112.0f, (W - 350.0f) / kTabCount - 5.0f);
     const float tab_h = 34.0f;
     const float tab_y = kHeaderH - tab_h - 8.0f;
     float tx = W - (kTabCount * (tab_w + 5.0f)) - (pad.controller_mode ? 64.0f : 28.0f);
@@ -839,7 +839,7 @@ class LauncherApp {
     }
 
     // 3. Main Content Panel (Honeycomb mesh)
-    const bool has_side = (active_tab == 0 || active_tab == 2 || active_tab == 4);
+    const bool has_side = (active_tab == 0 || active_tab == 2 || active_tab == 3 || active_tab == 5);
     const float side_w = has_side ? std::min(340.0f, W * 0.30f) : 0.0f;
     const D2D1_RECT_F main_panel = D2D1::RectF(24.0f, kHeaderH + 16.0f,
                                                W - 24.0f - (has_side ? side_w + 14.0f : 0.0f),
@@ -1001,7 +1001,8 @@ class LauncherApp {
       D2D1_RECT_F side_r = D2D1::RectF(main_panel.right + 14.0f, main_panel.top, W - 24.0f, main_panel.bottom);
       if (active_tab == 0) DrawSetupSidePanel(rc, side_r, cfg, dump, gpu);
       else if (active_tab == 2) DrawControlsSidePanel(rc, side_r, cfg, pad);
-      else if (active_tab == 4) DrawProfileSidePanel(rc, side_r, cfg);
+      else if (active_tab == 3) DrawAiSidePanel(rc, side_r, cfg);
+      else if (active_tab == 5) DrawProfileSidePanel(rc, side_r, cfg);
     }
 
     // 5. Footer Action Bar
@@ -1203,7 +1204,7 @@ class LauncherApp {
       if (vk == VK_ESCAPE || vk == VK_RETURN) {
         editing_text = false;
         if (active_tab == 0) RefreshDump();
-        if (active_tab == 4) ReloadAvatarBitmap();
+        if (active_tab == 5) ReloadAvatarBitmap();
       } else if (vk == VK_BACK && !s.empty()) {
         s.pop_back();
         dirty = true;
@@ -1293,7 +1294,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_GETMINMAXINFO: {
       auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-      mmi->ptMinTrackSize.x = 980;
+      mmi->ptMinTrackSize.x = 1020;
       mmi->ptMinTrackSize.y = 660;
       return 0;
     }

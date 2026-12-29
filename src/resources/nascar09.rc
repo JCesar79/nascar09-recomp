@@ -1,8 +1,8 @@
 #include <winver.h>
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,0,0
- PRODUCTVERSION 0,1,0,0
+ FILEVERSION 0,2,0,0
+ PRODUCTVERSION 0,2,0,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -19,12 +19,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "JCesar79"
             VALUE "FileDescription", "NASCAR 09 Static Recompilation"
-            VALUE "FileVersion", "0.1.0-rc1"
+            VALUE "FileVersion", "0.2.0"
             VALUE "InternalName", "nascar09"
             VALUE "LegalCopyright", "Copyright (c) 2026 JCesar (JCesar79) - MIT License"
             VALUE "OriginalFilename", "nascar09.exe"
             VALUE "ProductName", "NASCAR 09 Static Recompilation"
-            VALUE "ProductVersion", "0.1.0-rc1"
+            VALUE "ProductVersion", "0.2.0"
         END
     END
     BLOCK "VarFileInfo"

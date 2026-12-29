@@ -103,6 +103,8 @@ void DrawSetupSidePanel(const RenderContext& rc, const D2D1_RECT_F& panel_r,
                         const LauncherConfig& cfg, const DumpStatus& dump, const GpuInfo& gpu);
 void DrawControlsSidePanel(const RenderContext& rc, const D2D1_RECT_F& panel_r,
                            const LauncherConfig& cfg, const LiveGamepadState& pad);
+void DrawAiSidePanel(const RenderContext& rc, const D2D1_RECT_F& panel_r,
+                     const LauncherConfig& cfg);
 void DrawProfileSidePanel(const RenderContext& rc, const D2D1_RECT_F& panel_r,
                           const LauncherConfig& cfg);
 

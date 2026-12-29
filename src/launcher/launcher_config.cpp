@@ -343,7 +343,15 @@ void ResetTabToDefaults(LauncherConfig& cfg, int tab_index) {
       cfg.shared_pads = def.shared_pads;
       cfg.mnk_mode = def.mnk_mode;
       break;
-    case 3:  // Audio
+    case 3:  // AI
+      cfg.ai_preset = def.ai_preset;
+      cfg.ai_rubber_banding = def.ai_rubber_banding;
+      cfg.ai_bugfixes = def.ai_bugfixes;
+      cfg.ai_racecraft = def.ai_racecraft;
+      cfg.ai_controls = def.ai_controls;
+      cfg.ai_fair_physics = def.ai_fair_physics;
+      break;
+    case 4:  // Audio
       cfg.apu_gain = def.apu_gain;
       cfg.apu_mute = def.apu_mute;
       cfg.apu_mute_unfocused = def.apu_mute_unfocused;
@@ -354,13 +362,13 @@ void ResetTabToDefaults(LauncherConfig& cfg, int tab_index) {
       cfg.apu_peak_limit = def.apu_peak_limit;
       cfg.apu_max_queued_frames = def.apu_max_queued_frames;
       break;
-    case 4:  // Profile
+    case 5:  // Profile
       cfg.profile_name = def.profile_name;
       cfg.profile_avatar = def.profile_avatar;
       cfg.user_language = def.user_language;
       cfg.user_country = def.user_country;
       break;
-    case 5:  // Advanced
+    case 6:  // Advanced
       cfg.native_crt_math = def.native_crt_math;
       cfg.native_inflate = def.native_inflate;
       cfg.native_vp6 = def.native_vp6;
@@ -500,7 +508,13 @@ bool LoadConfig(LauncherConfig& cfg, const std::filesystem::path& exe_dir) {
       if (key == "gpu_timing") cfg.perf_gpu_timing = ParseBool(raw_val, false);
       else handled = false;
     } else if (section == "nascar09") {
-      if (key == "native_crt_math") cfg.native_crt_math = ParseBool(raw_val, true);
+      if (key == "ai_bugfixes") cfg.ai_bugfixes = ParseBool(raw_val, true);
+      else if (key == "ai_controls") cfg.ai_controls = ParseBool(raw_val, true);
+      else if (key == "ai_fair_physics") cfg.ai_fair_physics = ParseBool(raw_val, true);
+      else if (key == "ai_preset") cfg.ai_preset = ToLower(ParseTomlString(raw_val));
+      else if (key == "ai_racecraft") cfg.ai_racecraft = ParseBool(raw_val, true);
+      else if (key == "ai_rubber_banding") cfg.ai_rubber_banding = ToLower(ParseTomlString(raw_val));
+      else if (key == "native_crt_math") cfg.native_crt_math = ParseBool(raw_val, true);
       else if (key == "native_inflate") cfg.native_inflate = ParseBool(raw_val, true);
       else if (key == "native_vp6") cfg.native_vp6 = ParseBool(raw_val, true);
       else if (key == "native_rwac_dsp") cfg.native_rwac_dsp = ParseBool(raw_val, true);
@@ -667,6 +681,12 @@ bool SaveConfig(const LauncherConfig& cfg, const std::filesystem::path& exe_dir,
   os << "\n";
 
   os << "[nascar09]\n";
+  os << "ai_bugfixes = " << (cfg.ai_bugfixes ? "true" : "false") << "\n";
+  os << "ai_controls = " << (cfg.ai_controls ? "true" : "false") << "\n";
+  os << "ai_fair_physics = " << (cfg.ai_fair_physics ? "true" : "false") << "\n";
+  os << "ai_preset = " << QuoteTomlString(cfg.ai_preset) << "\n";
+  os << "ai_racecraft = " << (cfg.ai_racecraft ? "true" : "false") << "\n";
+  os << "ai_rubber_banding = " << QuoteTomlString(cfg.ai_rubber_banding) << "\n";
   os << "apt_quit_menu = " << (cfg.apt_quit_menu ? "true" : "false") << "\n";
   os << "aspect_ratio = " << QuoteTomlString(cfg.aspect_ratio) << "\n";
   os << "brake_damping = " << FmtDouble(cfg.brake_damping) << "\n";

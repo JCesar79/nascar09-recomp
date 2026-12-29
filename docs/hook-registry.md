@@ -1,6 +1,6 @@
 # Hook Registry & Guest Address Reference
 
-Mechanically verified inventory of all **138 hooks** (`132 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) registered across `src/`.
+Mechanically verified inventory of all **142 hooks** (`136 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) registered across `src/`.
 
 ---
 
@@ -11,13 +11,13 @@ Mechanically verified inventory of all **138 hooks** (`132 REX_HOOK_RAW` + `6 RE
 | `src/nascar09_hooks.cpp` | 42 | 0 | **42** |
 | `src/threading/threading_hooks.cpp` | 18 | 6 | **24** |
 | `src/audio/rwac_codecs_native.cpp` | 20 | 0 | **20** |
-| `src/ai/ai_hooks.cpp` | 21 | 0 | **21** |
+| `src/ai/ai_hooks.cpp` | 25 | 0 | **25** |
 | `src/io/native_inflate_hooks.cpp` | 8 | 0 | **8** |
 | `src/input/input_hooks.cpp` | 8 | 0 | **8** |
 | `src/gpu/graphics_hooks.cpp` | 8 | 0 | **8** |
 | `src/video/native_vp6_hooks.cpp` | 4 | 0 | **4** |
 | `src/profile/profile_hooks.cpp` | 3 | 0 | **3** |
-| **Total** | **132** | **6** | **138** |
+| **Total** | **136** | **6** | **142** |
 
 ---
 
@@ -196,7 +196,7 @@ All gated by `nascar09.native_rwac_dsp`.
 
 ---
 
-## AI Overhaul — Phases 1–3 (`src/ai/ai_hooks.cpp`) (21)
+## AI Overhaul — Phases 1–4 (`src/ai/ai_hooks.cpp`) (25)
 
 All AI overhaul hooks are bypassed when `ai_preset == "stock"`. The two read-only caution diagnostic hooks are always enabled and rate-limited.
 
@@ -221,6 +221,10 @@ All AI overhaul hooks are bypassed when `ai_preset == "stock"`. The two read-onl
 | `sub_821D4D10` | `REX_HOOK_RAW` | `ai_controls` | Fix `>100 m` caution catch-up pack split (active yellow `1..4`, pace car excluded, `25 m` clearance scan) |
 | `sub_821D27E8` | `REX_HOOK_RAW` | `ai_controls` | Self-contained per-car spin detection under active yellow caution (never mutates global `rules+0xF0`) |
 | `sub_821DBDB8` | `REX_HOOK_RAW` | `ai_controls` | Hold brakes during spin rejoin when fast oncoming traffic (`>= 18 m/s`, `ttc < 2.2s`, `perp < 6.5 m`) approaches |
+| `sub_82231B78` | `REX_HOOK_RAW` | `ai_rubber_banding` | Anti-rubber-banding AI `SpeedComp` multiplier (`car+0xF88`: `off`=`1.0`, `mild`=`0.35×` clamped `±2.5%`, `stock`=retail) |
+| `sub_8223B740` | `REX_HOOK_RAW` | `ai_rubber_banding` | Anti-rubber-banding player `SpeedComp` assist (`sc+84..100`: `off`=`0.0`, `mild`=`0.35×`, `stock`=retail) |
+| `sub_82362220` | `REX_HOOK_RAW` | `ai_fair_physics` | AI-only tire wear falloff (`2×`/`0.55` Enhanced, `3×`/`0.45` Simulation; prevents `0.6875` snap-back & rescales grip) |
+| `sub_82359F40` | `REX_HOOK_RAW` | `ai_fair_physics` | Balanced high-difficulty AI physics scaling (`AIStrength > 100`: `0.70×` cap `1.08×` Enhanced; `0.35×` cap `1.03×` Simulation) |
 | `sub_82298660` | `REX_HOOK_RAW` | always on (diag) | Read-only rate-limited (`<= 64`) flag state transition logger (`prev -> next`, `trigger_car`) |
 | `sub_822901B8` | `REX_HOOK_RAW` | always on (diag) | Read-only rate-limited (`<= 32`) caution trigger detection logger (`lr == 0x8229DF38`) |
 

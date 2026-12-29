@@ -1,4 +1,4 @@
-// nascar09 - AI Overhaul Phases 1, 2 & 3: Bug Fixes, Racecraft & Controls
+// nascar09 - AI Overhaul Phases 1-4: Bug Fixes, Racecraft, Controls & Fair Physics
 //
 // Phase 1 (ai_bugfixes) - nine targeted hooks fixing verified retail defects:
 //   1. sub_821D5378 - Outside/inside pass lane selection (FASTEST_LINE bug)
@@ -33,6 +33,12 @@
 //   - sub_821D4D10 - Fix >100m caution catch-up pack split
 //   - sub_821D27E8 - Enable spin detection under active yellow caution
 //   - sub_821DBDB8 - Hold brakes during spin rejoin when fast oncoming traffic approaches
+//
+// Phase 4 (ai_rubber_banding & ai_fair_physics) - fairness & consistency:
+//   - sub_82231B78 - Anti-rubber-banding AI SpeedComp multiplier (car+0xF88)
+//   - sub_8223B740 - Anti-rubber-banding player SpeedComp assist (sc+84..100)
+//   - sub_82362220 - AI-only tire wear falloff (2x/55% Enhanced, 3x/45% Simulation)
+//   - sub_82359F40 - Balanced high-difficulty AI physics scaling (AIStrength > 100)
 
 #include "generated/default/nascar09_funcs.h"
 #include "n09_settings.h"
@@ -77,6 +83,15 @@ inline bool AiRacecraftActive() noexcept {
 inline bool AiControlsActive() noexcept {
   return g_ai_preset.load(std::memory_order_relaxed) != static_cast<i32>(AiPreset::kStock) &&
          g_ai_controls.load(std::memory_order_relaxed);
+}
+
+inline bool AiFairPhysicsActive() noexcept {
+  return g_ai_preset.load(std::memory_order_relaxed) != static_cast<i32>(AiPreset::kStock) &&
+         g_ai_fair_physics.load(std::memory_order_relaxed);
+}
+
+inline bool IsAiSimulationPreset() noexcept {
+  return g_ai_preset.load(std::memory_order_relaxed) == static_cast<i32>(AiPreset::kSimulation);
 }
 
 inline bool IsGreenFlag(u8* base) noexcept {
@@ -230,6 +245,12 @@ std::atomic<u64> g_caution_pit_avoids{0};
 std::atomic<u64> g_caution_spins_detected{0};
 std::atomic<u64> g_unsafe_rejoins_held{0};
 
+// Phase 4 diagnostics counters.
+std::atomic<u64> g_rubber_band_blocked{0};
+std::atomic<u64> g_rubber_band_damped{0};
+std::atomic<u64> g_tire_wear_ticks{0};
+std::atomic<u64> g_fair_physics_scaled{0};
+
 void ClearPassedHazard(u8* base, u32 ai) noexcept {
   if (ai == 0u) return;
   const u32 haz_wp = REX_LOAD_U32(ai + 0xF34u);
@@ -295,18 +316,20 @@ void LogAiStats() {
   const auto rb =
       static_cast<AiRubberBandingMode>(g_ai_rubber_banding.load(std::memory_order_relaxed));
   REXLOG_INFO(
-      "[AI] Stats: preset={} rubber_banding={} bugfixes={} racecraft={} controls={} "
+      "[AI] Stats: preset={} rubber_banding={} bugfixes={} racecraft={} controls={} fair_physics={} "
       "outside_lane_fixed={} outside_pass_brake_fixed={} draft_fastest_line_fixed={} "
       "scanner_runs={} waypoints_extended={} hazards_fixed={} hazards_cleared_past={} "
       "blind_merges_prevented={} groove_blends={} draft_partners={} draft_runs={} battles={} "
       "bump_and_runs={} intimidations_yielded={} deadzone_passes={} dab08_wp_fixed={} "
       "aero_tight={} slipstream_synced={} clutch_moves={} brake_drag_fixed={} "
       "throttle_cliffs_smoothed={} caution_catchups_fixed={} caution_pit_avoids={} "
-      "caution_spins_detected={} unsafe_rejoins_held={}",
+      "caution_spins_detected={} unsafe_rejoins_held={} rubber_band_blocked={} "
+      "rubber_band_damped={} tire_wear_ticks={} fair_physics_scaled={}",
       AiPresetName(preset), AiRubberBandingName(rb),
       g_ai_bugfixes.load(std::memory_order_relaxed) ? 1 : 0,
       g_ai_racecraft.load(std::memory_order_relaxed) ? 1 : 0,
       g_ai_controls.load(std::memory_order_relaxed) ? 1 : 0,
+      g_ai_fair_physics.load(std::memory_order_relaxed) ? 1 : 0,
       g_outside_lane_fixed.load(std::memory_order_relaxed),
       g_outside_pass_brake_fixed.load(std::memory_order_relaxed),
       g_draft_fastest_line_fixed.load(std::memory_order_relaxed),
@@ -331,7 +354,11 @@ void LogAiStats() {
       g_caution_catchups_fixed.load(std::memory_order_relaxed),
       g_caution_pit_avoids.load(std::memory_order_relaxed),
       g_caution_spins_detected.load(std::memory_order_relaxed),
-      g_unsafe_rejoins_held.load(std::memory_order_relaxed));
+      g_unsafe_rejoins_held.load(std::memory_order_relaxed),
+      g_rubber_band_blocked.load(std::memory_order_relaxed),
+      g_rubber_band_damped.load(std::memory_order_relaxed),
+      g_tire_wear_ticks.load(std::memory_order_relaxed),
+      g_fair_physics_scaled.load(std::memory_order_relaxed));
 }
 
 }  // namespace n09
@@ -1693,6 +1720,140 @@ REX_HOOK_RAW(sub_821DBDB8) {
       break;
     }
   }
+}
+
+// ============================================================================
+// Hook 20 (Phase 4A): sub_82231B78 - Anti-Rubber-Banding AI SpeedComp Mult
+// ============================================================================
+REX_HOOK_RAW(sub_82231B78) {
+  const auto preset = static_cast<n09::AiPreset>(n09::g_ai_preset.load(std::memory_order_relaxed));
+  const auto rb =
+      static_cast<n09::AiRubberBandingMode>(n09::g_ai_rubber_banding.load(std::memory_order_relaxed));
+  if (preset == n09::AiPreset::kStock || rb == n09::AiRubberBandingMode::kStock) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_82231B78(ctx, base);
+  }
+
+  const u32 car = ctx.r4.u32;
+  if (rb == n09::AiRubberBandingMode::kOff) {
+    if (car != 0u) {
+      n09::StoreF32(base, car + 0xF88u, 1.0f);
+      n09::g_rubber_band_blocked.fetch_add(1, std::memory_order_relaxed);
+    }
+    return;
+  }
+
+  // Mild mode: damp retail slingshot by 0.35x and clamp to +-2.5%.
+  __imp__sub_82231B78(ctx, base);
+  if (car != 0u) {
+    const f32 raw = n09::LoadF32(base, car + 0xF88u);
+    if (std::isfinite(raw)) {
+      const f32 damped = 1.0f + std::clamp((raw - 1.0f) * 0.35f, -0.025f, 0.025f);
+      n09::StoreF32(base, car + 0xF88u, damped);
+      n09::g_rubber_band_damped.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+}
+
+// ============================================================================
+// Hook 21 (Phase 4A): sub_8223B740 - Anti-Rubber-Banding Player SpeedComp Assist
+// ============================================================================
+REX_HOOK_RAW(sub_8223B740) {
+  const auto preset = static_cast<n09::AiPreset>(n09::g_ai_preset.load(std::memory_order_relaxed));
+  const auto rb =
+      static_cast<n09::AiRubberBandingMode>(n09::g_ai_rubber_banding.load(std::memory_order_relaxed));
+  if (preset == n09::AiPreset::kStock || rb == n09::AiRubberBandingMode::kStock) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_8223B740(ctx, base);
+  }
+
+  if (rb == n09::AiRubberBandingMode::kOff) {
+    ctx.f1.f64 = 0.0;
+  } else {
+    ctx.f1.f64 *= 0.35;
+  }
+  REX_MUSTTAIL return __imp__sub_8223B740(ctx, base);
+}
+
+// ============================================================================
+// Hook 22 (Phase 4B): sub_82362220 - Fair AI Tire Wear Falloff
+// ============================================================================
+REX_HOOK_RAW(sub_82362220) {
+  if (!n09::AiFairPhysicsActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_82362220(ctx, base);
+  }
+
+  const u32 veh = ctx.r3.u32;
+  if (veh == 0u || REX_LOAD_U32(veh + 0x3AB4u) != 4u) {
+    REX_MUSTTAIL return __imp__sub_82362220(ctx, base);
+  }
+
+  const bool sim = n09::IsAiSimulationPreset();
+  const f32 rate_mult = sim ? 3.0f : 2.0f;
+  const f32 wear_floor = sim ? 0.45f : 0.55f;
+
+  f32 pre_wear[4]{};
+  f32 tmp_in[4]{};
+  bool valid[4]{};
+  for (u32 w = 0u; w < 4u; ++w) {
+    const u32 wear_addr = veh + 16356u + w * 280u;
+    const f32 pw = n09::LoadF32(base, wear_addr);
+    if (std::isfinite(pw) && pw > 0.0f && pw <= 1.05f) {
+      valid[w] = true;
+      pre_wear[w] = pw;
+      if (pw < 0.70f) {
+        // Lift temporarily above retail's 0.6875f floor so the retail call
+        // computes a true single-tick delta instead of snapping wear back up.
+        tmp_in[w] = 0.80f;
+        n09::StoreF32(base, wear_addr, 0.80f);
+      } else {
+        tmp_in[w] = pw;
+      }
+    }
+  }
+
+  __imp__sub_82362220(ctx, base);
+
+  bool wore = false;
+  for (u32 w = 0u; w < 4u; ++w) {
+    if (!valid[w]) continue;
+    const u32 wear_addr = veh + 16356u + w * 280u;
+    const u32 grip_addr = veh + 16336u + w * 280u;
+    const f32 post_tmp = n09::LoadF32(base, wear_addr);
+    const f32 retail_delta = std::max(0.0f, tmp_in[w] - post_tmp);
+    if (retail_delta > 0.0f) {
+      wore = true;
+    }
+    const f32 new_wear = std::clamp(pre_wear[w] - retail_delta * rate_mult, wear_floor, pre_wear[w]);
+    n09::StoreF32(base, wear_addr, new_wear);
+    if (post_tmp > 0.01f && std::fabs(new_wear - post_tmp) > 1e-6f) {
+      const f32 grip = n09::LoadF32(base, grip_addr);
+      n09::StoreF32(base, grip_addr, grip * (new_wear / post_tmp));
+    }
+  }
+  if (wore) {
+    n09::g_tire_wear_ticks.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+// ============================================================================
+// Hook 23 (Phase 4C): sub_82359F40 - Balanced High-Difficulty AI Physics Scaling
+// ============================================================================
+REX_HOOK_RAW(sub_82359F40) {
+  if (!n09::AiFairPhysicsActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_82359F40(ctx, base);
+  }
+
+  const f32 raw_mult = static_cast<f32>(ctx.f1.f64);
+  if (std::isfinite(raw_mult) && raw_mult > 1.0f) {
+    const f32 excess = raw_mult - 1.0f;
+    const f32 capped = n09::IsAiSimulationPreset()
+                           ? (1.0f + std::min(excess * 0.35f, 0.03f))
+                           : (1.0f + std::min(excess * 0.70f, 0.08f));
+    if (capped < raw_mult - 1e-5f) {
+      ctx.f1.f64 = static_cast<f64>(capped);
+      n09::g_fair_physics_scaled.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  REX_MUSTTAIL return __imp__sub_82359F40(ctx, base);
 }
 
 // ============================================================================
