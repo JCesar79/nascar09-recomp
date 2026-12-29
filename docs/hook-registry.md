@@ -1,6 +1,6 @@
 # Hook Registry & Guest Address Reference
 
-Mechanically verified inventory of all **126 hooks** (`120 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) registered across `src/`.
+Mechanically verified inventory of all **138 hooks** (`132 REX_HOOK_RAW` + `6 REX_MIDASM_AT`) registered across `src/`.
 
 ---
 
@@ -11,13 +11,13 @@ Mechanically verified inventory of all **126 hooks** (`120 REX_HOOK_RAW` + `6 RE
 | `src/nascar09_hooks.cpp` | 42 | 0 | **42** |
 | `src/threading/threading_hooks.cpp` | 18 | 6 | **24** |
 | `src/audio/rwac_codecs_native.cpp` | 20 | 0 | **20** |
-| `src/ai/ai_hooks.cpp` | 9 | 0 | **9** |
+| `src/ai/ai_hooks.cpp` | 21 | 0 | **21** |
 | `src/io/native_inflate_hooks.cpp` | 8 | 0 | **8** |
 | `src/input/input_hooks.cpp` | 8 | 0 | **8** |
 | `src/gpu/graphics_hooks.cpp` | 8 | 0 | **8** |
 | `src/video/native_vp6_hooks.cpp` | 4 | 0 | **4** |
 | `src/profile/profile_hooks.cpp` | 3 | 0 | **3** |
-| **Total** | **120** | **6** | **126** |
+| **Total** | **132** | **6** | **138** |
 
 ---
 
@@ -196,21 +196,33 @@ All gated by `nascar09.native_rwac_dsp`.
 
 ---
 
-## AI Overhaul — Phase 1 (`src/ai/ai_hooks.cpp`) (9)
+## AI Overhaul — Phases 1–3 (`src/ai/ai_hooks.cpp`) (21)
 
-All gated by `ai_preset != "stock"` and `ai_bugfixes = true`.
+All AI overhaul hooks are bypassed when `ai_preset == "stock"`. The two read-only caution diagnostic hooks are always enabled and rate-limited.
 
-| Guest Address | Type | Role |
-| :--- | :--- | :--- |
-| `sub_821D5378` | `REX_HOOK_RAW` | Outside/inside pass lane selection fix (`FASTEST_LINE` bug; preserves live `f1`) |
-| `sub_821DD420` | `REX_HOOK_RAW` | Outside-pass `fabs(rel_x) <= -1.9f` sign bug fix, `COL_DRAFT` `FASTEST_LINE` support, `COL=8/9` blind merge guard |
-| `sub_821CFDF0` | `REX_HOOK_RAW` | Full 43-car 2D nearest-threat scanner + `IN_PITSTALL`/`RETIRED`/ID bounds filter |
-| `sub_821D5798` | `REX_HOOK_RAW` | Extend lookahead waypoint ring past `wp[7]` (`wp[8..10]`) after base fill |
-| `sub_821DC940` | `REX_HOOK_RAW` | Extend lookahead waypoint ring past `wp[7]` (`wp[8..10]`) + wrap-around passed/expired hazard clearing |
-| `sub_821D18F8` | `REX_HOOK_RAW` | Fix `TrackType == 3` `[+1.0, -1.0]` hazard width collapse + `0.85s` minimum TTL |
-| `sub_821D41A0` | `REX_HOOK_RAW` | Read-only-safe post-hook promoting `(-3.10 m, +3.10 m)` quarter-panel overlaps into `SIDE_L/R` |
-| `sub_821DA550` | `REX_HOOK_RAW` | Safe merge guard stripping blind `force=1` in green-flag on-track racing |
-| `sub_821DF6D0` | `REX_HOOK_RAW` | Safe rollback guard for blind direct `line_id` courtesy/block writes |
+| Guest Address | Type | Toggle | Role |
+| :--- | :--- | :--- | :--- |
+| `sub_821D5378` | `REX_HOOK_RAW` | `ai_bugfixes` | Outside/inside pass lane selection fix (`FASTEST_LINE` bug; preserves live `f1`) |
+| `sub_821DD420` | `REX_HOOK_RAW` | `ai_bugfixes` | Outside-pass `fabs(rel_x) <= -1.9f` sign bug fix, `COL_DRAFT` `FASTEST_LINE` support, `COL=8/9` blind merge guard |
+| `sub_821CFDF0` | `REX_HOOK_RAW` | `ai_bugfixes` | Full 43-car 2D nearest-threat scanner + `IN_PITSTALL`/`RETIRED`/ID bounds filter |
+| `sub_821D5798` | `REX_HOOK_RAW` | `ai_bugfixes` | Extend lookahead waypoint ring past `wp[7]` (`wp[8..10]`) after base fill |
+| `sub_821DC940` | `REX_HOOK_RAW` | `ai_bugfixes` | Extend lookahead waypoint ring past `wp[7]` (`wp[8..10]`) + wrap-around passed/expired hazard clearing |
+| `sub_821D18F8` | `REX_HOOK_RAW` | `ai_bugfixes` | Preserve EA's `[+1.0, -1.0]` speed-only sentinel; extend TTL to `0.85s` on real lateral hazards |
+| `sub_821D41A0` | `REX_HOOK_RAW` | `ai_bugfixes` | Read-only-safe post-hook promoting `(-3.10 m, +3.10 m)` quarter-panel overlaps into `SIDE_L/R` |
+| `sub_821DA550` | `REX_HOOK_RAW` | `ai_bugfixes`, `ai_racecraft` | Safe merge guard stripping blind `force=1` + faster retail lane `blend_step` (`0.011`) & `0.60×` cooldown |
+| `sub_821DF6D0` | `REX_HOOK_RAW` | `ai_bugfixes`, `ai_racecraft` | Safe rollback guard for blind direct `line_id` writes + narrowed closing-speed deadzone + `Intimidation`/`Courtesy`/`Reputation` yielding |
+| `sub_821DAB08` | `REX_HOOK_RAW` | `ai_racecraft` | Fix wrong-waypoint bug when `ai+0xF18 <= 0` in `mode == 3` |
+| `sub_821E3408` | `REX_HOOK_RAW` | `ai_racecraft` | Revive dead `FASTEST_LINE` groove blender (`Courtesy`-scaled), `Fitness` composure, `ai_db+0xAC8` draft rating diff, `Reputation` & Speedway (`0`) drafting |
+| `sub_821E1460` | `REX_HOOK_RAW` | `ai_racecraft` | Expand `OP_DRAFT` runs & peel-outs, recalibrated `OP_BATTLE` (`2.5–4.0s`) with `Fitness`/late-race drive, `Courtesy`-gated bump-and-run (`OP=0xC`) |
+| `sub_821CF5A8` | `REX_HOOK_RAW` | `ai_racecraft` | Replace backwards `+5%` dirty-air speed cheat with subtle aero tight (`<= 1.8%`, off on SS & caution) |
+| `sub_82338B18` | `REX_HOOK_RAW` | `ai_racecraft` | Scale AI aerodynamic wake vector by player draft strength (`sub_821B0B00(mgr, 3)`) under green flag |
+| `sub_821DC0E8` | `REX_HOOK_RAW` | `ai_controls` | Eliminate simultaneous throttle+brake drag in `mode == 3` |
+| `sub_821D3790` | `REX_HOOK_RAW` | `ai_controls` | Pit-exit/caution read-only forward hazard spacing + smooth overspeed/`ai+0x80` cliffs (preserving retail TC/ABS) |
+| `sub_821D4D10` | `REX_HOOK_RAW` | `ai_controls` | Fix `>100 m` caution catch-up pack split (active yellow `1..4`, pace car excluded, `25 m` clearance scan) |
+| `sub_821D27E8` | `REX_HOOK_RAW` | `ai_controls` | Self-contained per-car spin detection under active yellow caution (never mutates global `rules+0xF0`) |
+| `sub_821DBDB8` | `REX_HOOK_RAW` | `ai_controls` | Hold brakes during spin rejoin when fast oncoming traffic (`>= 18 m/s`, `ttc < 2.2s`, `perp < 6.5 m`) approaches |
+| `sub_82298660` | `REX_HOOK_RAW` | always on (diag) | Read-only rate-limited (`<= 64`) flag state transition logger (`prev -> next`, `trigger_car`) |
+| `sub_822901B8` | `REX_HOOK_RAW` | always on (diag) | Read-only rate-limited (`<= 32`) caution trigger detection logger (`lr == 0x8229DF38`) |
 
 ---
 
@@ -224,6 +236,11 @@ All gated by `ai_preset != "stock"` and `ai_bugfixes = true`.
 | `0x82AD3ED4` | Wheel steering exponent scale (`f32`) |
 | `0x82AD3ED8` | Throttle exponent (`f32`) |
 | `0x82AD3EDC` | Brake exponent (`f32`) |
+| `0x82B25B88` | Draft manager pointer (`sub_821B0B00(mgr, 3)` player draft strength) |
+| `0x82B2E9D8` | Global throttle subtractor (`f32`) |
+| `0x82BB3A68` | Race manager pointer (`+0x3D3A0` race count, `+0x3D2F0` `Car*[43]`) |
+| `0x82BB3AA8` | Simulation clock (`f64`, seconds) |
 | `0x82C2C090` | Player input array base (stride `80` bytes; `+56` config ptr; `+16` throttle analog, `+40` brake analog) |
-| `0x82C2C8CC` | Settings manager pointer (`*(*0x82C2C8CC + 56) + 4160` = in-game Linearity `f32`) |
+| `0x82C2C8CC` | Settings manager pointer (`*(*0x82C2C8CC + 56) + 4160` = in-game Linearity `f32`; `+0x3C` = `rules*`, `rules+0xF0` = flag state) |
+| `0x82C84C98` | `TrackType` enum (`0=Speedway, 1=SuperSpeedway, 2=ShortTrack, 3=RoadCourse`) |
 | `0x82DEAE8C` | HDR average luminance output global (`f32`) |

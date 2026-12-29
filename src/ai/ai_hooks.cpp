@@ -1,16 +1,38 @@
-// nascar09 - AI Overhaul Phase 1: Retail Bug Fixes & Spatial Awareness Foundation
+// nascar09 - AI Overhaul Phases 1, 2 & 3: Bug Fixes, Racecraft & Controls
 //
-// Nine targeted, toggleable hooks fixing verified retail EA NASCAR 09 AI defects:
+// Phase 1 (ai_bugfixes) - nine targeted hooks fixing verified retail defects:
 //   1. sub_821D5378 - Outside/inside pass lane selection (FASTEST_LINE bug)
 //   2. sub_821DD420 - Outside-pass fabs(rel_x) <= -1.9f sign bug, COL_DRAFT
 //                     FASTEST_LINE rejection, and COL=8/9 blind merge guard
 //   3. sub_821CFDF0 - True 43-car 2D nearest-threat scanner + pit-stall filter
 //   4. sub_821D5798 - Extend lookahead waypoint ring past wp[7] (>179 mph NULL fix)
 //   5. sub_821DC940 - Extend lookahead waypoint ring on waypoint advance
-//   6. sub_821D18F8 - Fix TrackType==3 inverted hazard width + minimum 2.0s TTL
+//   6. sub_821D18F8 - Preserve [+1.0, -1.0] speed-only sentinel; extend TTL on lateral hazards
 //   7. sub_821D41A0 - Close-range quarter-panel overlap box fix (2.25m -> 3.10m)
 //   8. sub_821DA550 - Safe merge guard stripping blind force=1 in green-flag racing
 //   9. sub_821DF6D0 - Safe guard rolling back blind direct line_id writes (courtesy/block)
+//
+// Phase 2 (ai_racecraft) - unlocking dormant/half-wired retail AI systems:
+//   - sub_821DAB08 - Fix wrong-waypoint bug when ai+0xF18 <= 0
+//   - sub_821E3408 - Revive dead FASTEST_LINE groove blender (Courtesy-scaled radius),
+//                    Fitness late-race composure, MaxSpeedRatingDifferenceToDraft
+//                    (ai_db+0xAC8), Reputation draft attraction & Speedway (0) drafting
+//   - sub_821E1460 - Expand OP_DRAFT runs (SS=45m), recalibrated OP_BATTLE (2.5-4.0s)
+//                    with Fitness + late-race drive (Status/Fitness/Intimidation),
+//                    Courtesy-gated bump-and-run (0xC)
+//   - sub_821DA550 - Faster retail lane blend_step (0.011) & trimmed cooldown (0.60x)
+//   - sub_821DF6D0 - Narrow closing-speed deadzone + wire ai+0xE4 intimidation,
+//                    ai+0x4C Courtesy & ai+0x5C Reputation
+//   - sub_821CF5A8 - Replace backwards +5% dirty-air speed cheat with subtle aero tight
+//   - sub_82338B18 - Scale AI slipstream by player draft strength (sub_821B0B00(mgr, 3))
+//
+// Phase 3 (ai_controls) - controls smoothness, caution/pit awareness & spin recovery:
+//   - sub_821DC0E8 - Eliminate simultaneous throttle+brake drag
+//   - sub_821D3790 - Pit-exit/caution forward spacing + smooth overspeed/soft-cap cliffs
+//                    (preserving retail TC/ABS)
+//   - sub_821D4D10 - Fix >100m caution catch-up pack split
+//   - sub_821D27E8 - Enable spin detection under active yellow caution
+//   - sub_821DBDB8 - Hold brakes during spin rejoin when fast oncoming traffic approaches
 
 #include "generated/default/nascar09_funcs.h"
 #include "n09_settings.h"
@@ -29,6 +51,9 @@ namespace {
 
 constexpr u32 kAddrRaceMgrPtr = 0x82BB3A68u;
 constexpr u32 kAddrCoreMgrPtr = 0x82C2C8CCu;
+constexpr u32 kAddrTrackType = 0x82C84C98u;
+constexpr u32 kAddrDraftMgrPtr = 0x82B25B88u;
+constexpr u32 kAddrGlobalThrSub = 0x82B2E9D8u;
 constexpr u32 kAddrSimTimeF64 = 0x82BB3AA8u;
 constexpr u32 kAddrFltMax = 0x82003FA4u;
 constexpr u32 kAddrPassCooldownDefault = 0x82005B24u;
@@ -44,12 +69,91 @@ inline bool AiBugfixesActive() noexcept {
          g_ai_bugfixes.load(std::memory_order_relaxed);
 }
 
+inline bool AiRacecraftActive() noexcept {
+  return g_ai_preset.load(std::memory_order_relaxed) != static_cast<i32>(AiPreset::kStock) &&
+         g_ai_racecraft.load(std::memory_order_relaxed);
+}
+
+inline bool AiControlsActive() noexcept {
+  return g_ai_preset.load(std::memory_order_relaxed) != static_cast<i32>(AiPreset::kStock) &&
+         g_ai_controls.load(std::memory_order_relaxed);
+}
+
+inline bool IsGreenFlag(u8* base) noexcept {
+  const u32 core_mgr = REX_LOAD_U32(kAddrCoreMgrPtr);
+  if (core_mgr == 0u) return false;
+  const u32 rules = REX_LOAD_U32(core_mgr + 0x3Cu);
+  return rules != 0u && REX_LOAD_U32(rules + 0xF0u) == 0u;
+}
+
+inline u32 NextLocalRand() noexcept {
+  static std::atomic<u32> s_rng{0x9E3779B9u};
+  u32 x = s_rng.load(std::memory_order_relaxed);
+  for (;;) {
+    u32 nx = x;
+    nx ^= nx << 13;
+    nx ^= nx >> 17;
+    nx ^= nx << 5;
+    if (s_rng.compare_exchange_weak(x, nx, std::memory_order_relaxed)) {
+      return nx;
+    }
+  }
+}
+
 inline f32 LoadF32(u8* base, u32 addr) noexcept {
   return std::bit_cast<f32>(REX_LOAD_U32(addr));
 }
 
 inline void StoreF32(u8* base, u32 addr, f32 val) noexcept {
   REX_STORE_U32(addr, std::bit_cast<u32>(val));
+}
+
+inline f32 GetCarSpeed(u8* base, u32 car) noexcept {
+  if (car == 0u) return 0.0f;
+  const u32 veh = REX_LOAD_U32(car + 0x10F8u);
+  if (veh == 0u) return 0.0f;
+  const f32 vx = LoadF32(base, veh + 0x3AA4u);
+  const f32 vy = LoadF32(base, veh + 0x3AA8u);
+  const f32 vz = LoadF32(base, veh + 0x3AACu);
+  return std::sqrt(vx * vx + vy * vy + vz * vz);
+}
+
+inline f32 GetTrackSpeedRating(u8* base, u32 ai, u32 track_type) noexcept {
+  if (ai == 0u) return 0.5f;
+  // Verified from sub_821CFC90 / sub_821D84B0 / sub_8231422C:
+  //   0 = Speedway (+0x2C), 1 = SuperSpeedway (+0x28),
+  //   2 = ShortTrack (+0x24), 3 = RoadCourse (+0x30).
+  switch (track_type) {
+    case 0u: return LoadF32(base, ai + 0x2Cu);  // Speedway
+    case 1u: return LoadF32(base, ai + 0x28u);  // SuperSpeedway
+    case 2u: return LoadF32(base, ai + 0x24u);  // ShortTrack
+    case 3u: return LoadF32(base, ai + 0x30u);  // RoadCourse
+    default: return 0.5f;
+  }
+}
+
+inline f32 GetLateRaceDrive(u8* base, u32 ai) noexcept {
+  if (ai == 0u) return 0.5f;
+  const f32 status = std::clamp(LoadF32(base, ai + 0x48u), 0.0f, 1.0f);
+  const f32 fitness = std::clamp(LoadF32(base, ai + 0x40u), 0.0f, 1.0f);
+  const f32 intim = std::clamp(LoadF32(base, ai + 0x44u), 0.0f, 1.0f);
+  return 0.35f * status + 0.35f * fitness + 0.30f * intim;
+}
+
+inline f32 GetRaceProgress(u8* base, u32 ai, i32* total_laps_out = nullptr) noexcept {
+  if (total_laps_out) *total_laps_out = 0;
+  if (ai == 0u) return 0.0f;
+  const u32 core_mgr = REX_LOAD_U32(kAddrCoreMgrPtr);
+  if (core_mgr == 0u) return 0.0f;
+  const u32 rules = REX_LOAD_U32(core_mgr + 0x3Cu);
+  if (rules == 0u) return 0.0f;
+  const i32 total_laps = static_cast<i32>(REX_LOAD_U32(rules + 0x10u));
+  if (total_laps_out) *total_laps_out = total_laps;
+  if (total_laps <= 0) return 0.0f;
+  const u32 self_car = REX_LOAD_U32(ai + 0x1BCu);
+  if (self_car == 0u) return 0.0f;
+  const i32 cur_lap = static_cast<i32>(REX_LOAD_U32(self_car + 0x1110u));
+  return std::clamp(static_cast<f32>(cur_lap) / static_cast<f32>(total_laps), 0.0f, 1.0f);
 }
 
 struct GuestU32Guard {
@@ -104,6 +208,27 @@ std::atomic<u64> g_waypoints_extended{0};
 std::atomic<u64> g_hazards_fixed{0};
 std::atomic<u64> g_hazards_cleared_past{0};
 std::atomic<u64> g_blind_merges_prevented{0};
+
+// Phase 2 diagnostics counters.
+std::atomic<u64> g_groove_blends_active{0};
+std::atomic<u64> g_draft_partners_set{0};
+std::atomic<u64> g_draft_runs_launched{0};
+std::atomic<u64> g_battles_triggered{0};
+std::atomic<u64> g_bump_and_runs{0};
+std::atomic<u64> g_intimidations_yielded{0};
+std::atomic<u64> g_deadzone_passes_unlocked{0};
+std::atomic<u64> g_dab08_wp_fixed{0};
+std::atomic<u64> g_aero_tight_ticks{0};
+std::atomic<u64> g_slipstream_synced{0};
+std::atomic<u64> g_clutch_moves{0};
+
+// Phase 3 diagnostics counters.
+std::atomic<u64> g_brake_drag_fixed{0};
+std::atomic<u64> g_throttle_cliffs_smoothed{0};
+std::atomic<u64> g_caution_catchups_fixed{0};
+std::atomic<u64> g_caution_pit_avoids{0};
+std::atomic<u64> g_caution_spins_detected{0};
+std::atomic<u64> g_unsafe_rejoins_held{0};
 
 void ClearPassedHazard(u8* base, u32 ai) noexcept {
   if (ai == 0u) return;
@@ -170,11 +295,18 @@ void LogAiStats() {
   const auto rb =
       static_cast<AiRubberBandingMode>(g_ai_rubber_banding.load(std::memory_order_relaxed));
   REXLOG_INFO(
-      "[AI] Stats: preset={} rubber_banding={} bugfixes={} outside_lane_fixed={} "
-      "outside_pass_brake_fixed={} draft_fastest_line_fixed={} scanner_runs={} "
-      "waypoints_extended={} hazards_fixed={} hazards_cleared_past={} blind_merges_prevented={}",
+      "[AI] Stats: preset={} rubber_banding={} bugfixes={} racecraft={} controls={} "
+      "outside_lane_fixed={} outside_pass_brake_fixed={} draft_fastest_line_fixed={} "
+      "scanner_runs={} waypoints_extended={} hazards_fixed={} hazards_cleared_past={} "
+      "blind_merges_prevented={} groove_blends={} draft_partners={} draft_runs={} battles={} "
+      "bump_and_runs={} intimidations_yielded={} deadzone_passes={} dab08_wp_fixed={} "
+      "aero_tight={} slipstream_synced={} clutch_moves={} brake_drag_fixed={} "
+      "throttle_cliffs_smoothed={} caution_catchups_fixed={} caution_pit_avoids={} "
+      "caution_spins_detected={} unsafe_rejoins_held={}",
       AiPresetName(preset), AiRubberBandingName(rb),
       g_ai_bugfixes.load(std::memory_order_relaxed) ? 1 : 0,
+      g_ai_racecraft.load(std::memory_order_relaxed) ? 1 : 0,
+      g_ai_controls.load(std::memory_order_relaxed) ? 1 : 0,
       g_outside_lane_fixed.load(std::memory_order_relaxed),
       g_outside_pass_brake_fixed.load(std::memory_order_relaxed),
       g_draft_fastest_line_fixed.load(std::memory_order_relaxed),
@@ -182,7 +314,24 @@ void LogAiStats() {
       g_waypoints_extended.load(std::memory_order_relaxed),
       g_hazards_fixed.load(std::memory_order_relaxed),
       g_hazards_cleared_past.load(std::memory_order_relaxed),
-      g_blind_merges_prevented.load(std::memory_order_relaxed));
+      g_blind_merges_prevented.load(std::memory_order_relaxed),
+      g_groove_blends_active.load(std::memory_order_relaxed),
+      g_draft_partners_set.load(std::memory_order_relaxed),
+      g_draft_runs_launched.load(std::memory_order_relaxed),
+      g_battles_triggered.load(std::memory_order_relaxed),
+      g_bump_and_runs.load(std::memory_order_relaxed),
+      g_intimidations_yielded.load(std::memory_order_relaxed),
+      g_deadzone_passes_unlocked.load(std::memory_order_relaxed),
+      g_dab08_wp_fixed.load(std::memory_order_relaxed),
+      g_aero_tight_ticks.load(std::memory_order_relaxed),
+      g_slipstream_synced.load(std::memory_order_relaxed),
+      g_clutch_moves.load(std::memory_order_relaxed),
+      g_brake_drag_fixed.load(std::memory_order_relaxed),
+      g_throttle_cliffs_smoothed.load(std::memory_order_relaxed),
+      g_caution_catchups_fixed.load(std::memory_order_relaxed),
+      g_caution_pit_avoids.load(std::memory_order_relaxed),
+      g_caution_spins_detected.load(std::memory_order_relaxed),
+      g_unsafe_rejoins_held.load(std::memory_order_relaxed));
 }
 
 }  // namespace n09
@@ -434,57 +583,27 @@ REX_HOOK_RAW(sub_821DC940) {
 }
 
 // ============================================================================
-// Hook 6: sub_821D18F8 - Wreck Hazard TrackType==3 Width & TTL Fix
+// Hook 6: sub_821D18F8 - Preserve Speed-Only Sentinel & Extend Lateral TTL
 // ============================================================================
 REX_HOOK_RAW(sub_821D18F8) {
   if (!n09::AiBugfixesActive()) [[unlikely]] {
     REX_MUSTTAIL return __imp__sub_821D18F8(ctx, base);
   }
 
-  const u32 wp = ctx.r3.u32;
-  if (wp == 0u || REX_LOAD_U32(wp + 0x150u) != 0u) {
-    return;
-  }
-  const f32 cur_exp = n09::LoadF32(base, wp + 0xC0u);
-  const f32 flt_max = n09::LoadF32(base, n09::kAddrFltMax);
-  if (cur_exp >= flt_max) {
-    return;
-  }
-
-  const f32 haz_speed = static_cast<f32>(ctx.f1.f64);
   const f32 ttl = static_cast<f32>(ctx.f2.f64);
-  f32 min_lat = static_cast<f32>(ctx.f3.f64);
-  f32 max_lat = static_cast<f32>(ctx.f4.f64);
-  if (min_lat > max_lat) {
-    std::swap(min_lat, max_lat);
+  const f32 min_lat = static_cast<f32>(ctx.f3.f64);
+  const f32 max_lat = static_cast<f32>(ctx.f4.f64);
+
+  // Preserve EA's intentional [min_lat > max_lat] (+1.0, -1.0) speed-only
+  // sentinel used during caution/restart (0x82AD2330) and Road Courses
+  // (TrackType == 3). Only extend sub-second TTL on real physical wreck
+  // hazards where min_lat <= max_lat.
+  if (min_lat <= max_lat && ttl < 0.85f) {
+    ctx.f2.f64 = 0.85;
+    n09::g_hazards_fixed.fetch_add(1, std::memory_order_relaxed);
   }
 
-  REX_STORE_U32(wp + 0x160u, 1u);
-  const f32 sim_time = static_cast<f32>(std::bit_cast<f64>(REX_LOAD_U64(n09::kAddrSimTimeF64)));
-
-  if (sim_time > cur_exp) {
-    n09::StoreF32(base, wp + 0xB8u, min_lat);
-    n09::StoreF32(base, wp + 0xBCu, max_lat);
-    n09::StoreF32(base, wp + 0x164u, haz_speed);
-  } else {
-    const f32 cur_speed = n09::LoadF32(base, wp + 0x164u);
-    if (haz_speed <= cur_speed) {
-      const f32 cur_min = n09::LoadF32(base, wp + 0xB8u);
-      const f32 cur_max = n09::LoadF32(base, wp + 0xBCu);
-      if (cur_min > cur_max) {
-        n09::StoreF32(base, wp + 0xB8u, min_lat);
-        n09::StoreF32(base, wp + 0xBCu, max_lat);
-      } else {
-        if (min_lat < cur_min) n09::StoreF32(base, wp + 0xB8u, min_lat);
-        if (max_lat > cur_max) n09::StoreF32(base, wp + 0xBCu, max_lat);
-      }
-      n09::StoreF32(base, wp + 0x164u, haz_speed);
-    }
-  }
-
-  const f32 effective_ttl = std::max(ttl, 0.85f);
-  n09::StoreF32(base, wp + 0xC0u, sim_time + effective_ttl);
-  n09::g_hazards_fixed.fetch_add(1, std::memory_order_relaxed);
+  REX_MUSTTAIL return __imp__sub_821D18F8(ctx, base);
 }
 
 // ============================================================================
@@ -558,10 +677,12 @@ REX_HOOK_RAW(sub_821D41A0) {
 }
 
 // ============================================================================
-// Hook 8: sub_821DA550 - Safe Merge Guard (Strip Blind force=1 in Racing)
+// Hook 8: sub_821DA550 - Safe Merge Guard + Responsive Retail Lane Blending
 // ============================================================================
 REX_HOOK_RAW(sub_821DA550) {
-  if (!n09::AiBugfixesActive()) [[unlikely]] {
+  const bool bugfixes = n09::AiBugfixesActive();
+  const bool racecraft = n09::AiRacecraftActive();
+  if (!bugfixes && !racecraft) [[unlikely]] {
     REX_MUSTTAIL return __imp__sub_821DA550(ctx, base);
   }
 
@@ -569,32 +690,58 @@ REX_HOOK_RAW(sub_821DA550) {
   const i32 target_line = ctx.r4.s32;
   const u32 force = ctx.r6.u32 & 0xFFu;
   bool stripped_force = false;
+  bool racing_lane_change = false;
+  i32 prev_line = 0;
 
-  if (force != 0u && ai != 0u) {
+  if (ai != 0u) {
     const i32 mode = static_cast<i32>(REX_LOAD_U32(ai + 0x64u));
-    const i32 cur_line = static_cast<i32>(REX_LOAD_U32(ai + 0x7Cu));
+    prev_line = static_cast<i32>(REX_LOAD_U32(ai + 0x7Cu));
     const u8 on_track = REX_LOAD_U8(ai + 0x10Cu);
-    if (mode == 3 && cur_line >= 5 && target_line >= 5 && target_line < 15 && on_track != 0u) {
+    racing_lane_change =
+        (mode == 3 && on_track != 0u && prev_line >= 5 && target_line >= 5 && target_line < 15);
+    if (bugfixes && force != 0u && racing_lane_change) {
       ctx.r6.u64 = 0;
       stripped_force = true;
+    }
+    if (racecraft && racing_lane_change && ctx.f1.f64 > 0.0 && ctx.f1.f64 < 0.011) {
+      ctx.f1.f64 = 0.011;  // ~1.5s smooth blend instead of 3.33s (0.005)
     }
   }
 
   __imp__sub_821DA550(ctx, base);
-  if (stripped_force && (ctx.r3.u32 & 0xFFu) == 0u) {
+  const bool accepted = (ctx.r3.u32 & 0xFFu) != 0u;
+  if (stripped_force && !accepted) {
     n09::g_blind_merges_prevented.fetch_add(1, std::memory_order_relaxed);
+  }
+  if (racecraft && accepted && racing_lane_change &&
+      static_cast<i32>(REX_LOAD_U32(ai + 0x7Cu)) == target_line && target_line != prev_line) {
+    const f32 sim_time = n09::LoadF32(base, ai + 0x2A0u);
+    const f32 cd = n09::LoadF32(base, ai + 0xF08u) - sim_time;
+    if (cd > 2.0f) {
+      n09::StoreF32(base, ai + 0xF08u, sim_time + cd * 0.60f);
+    }
   }
 }
 
 // ============================================================================
-// Hook 9: sub_821DF6D0 - Safe Direct line_id Write Guard (Courtesy / Blocking)
+// Hook 9: sub_821DF6D0 - Safe Direct line_id Guard + Deadzone Fix + Intimidation
 // ============================================================================
 REX_HOOK_RAW(sub_821DF6D0) {
-  if (!n09::AiBugfixesActive()) [[unlikely]] {
+  const bool bugfixes = n09::AiBugfixesActive();
+  const bool racecraft = n09::AiRacecraftActive();
+  if (!bugfixes && !racecraft) [[unlikely]] {
     REX_MUSTTAIL return __imp__sub_821DF6D0(ctx, base);
   }
 
+  // Verified ABI: r3=opp_car (ahead), r4=self_ai (trailing), r8=opp_wp,
+  // f1=rel_z, f2=rel_v_eff (negative when closing), f3=opp_lat.
   const u32 ai = ctx.r3.u32;
+  const u32 self_ai = ctx.r4.u32;
+  const u32 opp_wp = ctx.r8.u32;
+  const f32 rel_z = static_cast<f32>(ctx.f1.f64);
+  const f32 rel_v = static_cast<f32>(ctx.f2.f64);
+  const f32 opp_lat = static_cast<f32>(ctx.f3.f64);
+
   struct LaneTransitionSnapshot {
     u32 line_id = 0u;
     u32 f_fc = 0u;
@@ -609,7 +756,7 @@ REX_HOOK_RAW(sub_821DF6D0) {
     u32 f_f1c = 0u;
   };
   LaneTransitionSnapshot snap{};
-  if (ai != 0u) {
+  if (bugfixes && ai != 0u) {
     snap.line_id = REX_LOAD_U32(ai + 0x7Cu);
     snap.f_fc = REX_LOAD_U32(ai + 0xFCu);
     snap.f_104 = REX_LOAD_U32(ai + 0x104u);
@@ -625,7 +772,7 @@ REX_HOOK_RAW(sub_821DF6D0) {
 
   __imp__sub_821DF6D0(ctx, base);
 
-  if (ai != 0u && static_cast<i32>(REX_LOAD_U32(ai + 0x64u)) == 3) {
+  if (bugfixes && ai != 0u && static_cast<i32>(REX_LOAD_U32(ai + 0x64u)) == 3) {
     const i32 new_line = static_cast<i32>(REX_LOAD_U32(ai + 0x7Cu));
     if (new_line != static_cast<i32>(snap.line_id)) {
       const bool blocked_right =
@@ -648,6 +795,955 @@ REX_HOOK_RAW(sub_821DF6D0) {
         REX_STORE_U32(ai + 0xF1Cu, snap.f_f1c);
         n09::g_blind_merges_prevented.fetch_add(1, std::memory_order_relaxed);
       }
+    }
+  }
+
+  if (!racecraft || ai == 0u || self_ai == 0u) {
+    return;
+  }
+
+  const u32 core_mgr = REX_LOAD_U32(n09::kAddrCoreMgrPtr);
+  const u32 rules = core_mgr != 0u ? REX_LOAD_U32(core_mgr + 0x3Cu) : 0u;
+  const bool green_flag = (rules != 0u && REX_LOAD_U32(rules + 0xF0u) == 0u);
+  if (!green_flag) {
+    return;
+  }
+
+  // Phase 2E-1: narrow closing-speed deadzone & courtesy stall so faster cars
+  // pick a pass lane before hitting the 7-8m COA_FOLLOW wall.
+  if (ctx.r3.s32 == 10 && static_cast<i32>(REX_LOAD_U32(self_ai + 0x64u)) == 3 &&
+      REX_LOAD_U32(self_ai + 0x11Cu) == 0u && REX_LOAD_U32(ai + 0x11Cu) == 0u && opp_wp != 0u &&
+      rel_z > 8.0f && rel_z < 30.0f && rel_v <= -1.2f) {
+    PPCContext sub_ctx = ctx;
+    sub_ctx.r3.u64 = self_ai;
+    sub_ctx.r4.u64 = opp_wp;
+    sub_821DAB08(sub_ctx, base);
+    const f32 self_lat = static_cast<f32>(sub_ctx.f1.f64);
+    const f32 wp_left = n09::LoadF32(base, opp_wp + 0x7Cu);
+    const f32 wp_right = n09::LoadF32(base, opp_wp + 0x80u);
+    const bool clear_l = REX_LOAD_U32(self_ai + 0x27Cu) != 0u;
+    const bool clear_r = REX_LOAD_U32(self_ai + 0x280u) != 0u;
+    const bool room_l = opp_lat > 3.0f - wp_left;
+    const bool room_r = opp_lat < wp_right - 4.0f;
+
+    if (opp_lat > self_lat - 1.0f && room_l && clear_l) {
+      ctx.r3.s64 = 3;
+      n09::g_deadzone_passes_unlocked.fetch_add(1, std::memory_order_relaxed);
+    } else if (opp_lat < self_lat && room_r && clear_r) {
+      ctx.r3.s64 = 4;
+      n09::g_deadzone_passes_unlocked.fetch_add(1, std::memory_order_relaxed);
+    } else if (clear_l && room_l) {
+      ctx.r3.s64 = 3;
+      n09::g_deadzone_passes_unlocked.fetch_add(1, std::memory_order_relaxed);
+    } else if (clear_r && room_r) {
+      ctx.r3.s64 = 4;
+      n09::g_deadzone_passes_unlocked.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+  // Phase 2E-2: wire retail's computed ai+0xE4 Intimidation pressure meter,
+  // ai+0x4C Courtesy rating, and ai+0x5C Reputation rating so pressured or
+  // courteous AI cars safely yield high (especially to high-Reputation drivers).
+  if (static_cast<i32>(REX_LOAD_U32(ai + 0x64u)) == 3 && REX_LOAD_U32(ai + 0x11Cu) == 0u &&
+      rel_z > 4.0f && rel_z < 20.0f) {
+    const u32 opp_veh = REX_LOAD_U32(ai + 0x10F8u);
+    if (opp_veh != 0u && REX_LOAD_U32(opp_veh + 0x3AB4u) == 4u) {
+      const f32 opp_composure = n09::LoadF32(base, ai + 0xE4u);
+      const f32 opp_courtesy = n09::LoadF32(base, ai + 0x4Cu);
+      const f32 self_rep = n09::LoadF32(base, self_ai + 0x5Cu);
+      const f32 opp_rep = n09::LoadF32(base, ai + 0x5Cu);
+      const f32 composure_thresh =
+          (self_rep > 0.78f && (self_rep - opp_rep) > 0.15f) ? 0.80f : 0.72f;
+      const i32 opp_line = static_cast<i32>(REX_LOAD_U32(ai + 0x7Cu));
+      const bool yield_trigger =
+          (opp_composure < composure_thresh) || (opp_courtesy > 0.75f && rel_v <= -1.8f);
+      if (yield_trigger && (opp_line == 7 || opp_line == 11) &&
+          REX_LOAD_U32(ai + 0x280u) != 0u && static_cast<i32>(REX_LOAD_U32(ai + 0xA4u)) == -1 &&
+          n09::LoadF32(base, ai + 0x2A0u) > n09::LoadF32(base, ai + 0xF08u)) {
+        PPCContext sub_ctx = ctx;
+        sub_ctx.r3.u64 = ai;
+        sub_ctx.r4.s64 = 8;
+        sub_ctx.r6.s64 = 0;
+        sub_ctx.f1.f64 = 0.011;
+        sub_821DA550(sub_ctx, base);
+        if ((sub_ctx.r3.u32 & 0xFFu) != 0u) {
+          n09::g_intimidations_yielded.fetch_add(1, std::memory_order_relaxed);
+          if (ctx.r3.s32 == 10 && REX_LOAD_U32(self_ai + 0x27Cu) != 0u) {
+            ctx.r3.s64 = 3;
+          }
+        }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// Hook 10 (Phase 2A): sub_821DAB08 - Fix Wrong-Waypoint Bug (ai+0xF18 <= 0)
+// ============================================================================
+REX_HOOK_RAW(sub_821DAB08) {
+  if (!n09::AiRacecraftActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_821DAB08(ctx, base);
+  }
+
+  const u32 ai = ctx.r3.u32;
+  const u32 wp = ctx.r4.u32;
+  if (ai != 0u && wp != 0u && static_cast<i32>(REX_LOAD_U32(ai + 0x64u)) == 3 &&
+      n09::LoadF32(base, ai + 0xF18u) <= 0.0f) {
+    PPCContext sub_ctx = ctx;
+    sub_ctx.r3.u64 = ai;
+    sub_ctx.r4.u64 = REX_LOAD_U32(ai + 0x7Cu);
+    sub_ctx.r5.u64 = wp;
+    sub_821D9668(sub_ctx, base);
+    ctx.f1.u64 = sub_ctx.f1.u64;
+    n09::g_dab08_wp_fixed.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+
+  REX_MUSTTAIL return __imp__sub_821DAB08(ctx, base);
+}
+
+// ============================================================================
+// Hook 11 (Phase 2B): sub_821E3408 - Revive Dead FASTEST_LINE Groove Blender
+//                                    & Wire MaxSpeedRatingDifferenceToDraft
+// ============================================================================
+REX_HOOK_RAW(sub_821E3408) {
+  if (!n09::AiRacecraftActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_821E3408(ctx, base);
+  }
+
+  const u32 ai = ctx.r3.u32;
+  const f32 prev_1ac = ai != 0u ? n09::LoadF32(base, ai + 0x1ACu) : 0.0f;
+  const i32 prev_1b0 = ai != 0u ? static_cast<i32>(REX_LOAD_U32(ai + 0x1B0u)) : 0;
+
+  __imp__sub_821E3408(ctx, base);
+
+  if (ai == 0u || static_cast<i32>(REX_LOAD_U32(ai + 0x64u)) != 3 ||
+      REX_LOAD_U8(ai + 0x10Cu) == 0u || REX_LOAD_U32(ai + 0x11Cu) != 0u) {
+    return;
+  }
+
+  // 1. Revive EA's built-in FASTEST_LINE (11) multi-groove proximity blender.
+  // Retail bug at loc_821E3AFC reads *(float*)(opp + 0x48) (Status 0..1) cast
+  // to int instead of *(int*)(opp + 0x7C) (line_id 7 or 8).
+  // Courtesy (ai+0x4C) scales the separation radius between 24m and 34m.
+  const f32 self_courtesy = std::clamp(n09::LoadF32(base, ai + 0x4Cu), 0.0f, 1.0f);
+  const f32 blend_radius = 24.0f + self_courtesy * 10.0f;
+  const f32 blend_radius_sq = blend_radius * blend_radius;
+  if (REX_LOAD_U32(ai + 0x7Cu) == 11u) {
+    f32 best_dist = blend_radius;
+    i32 best_dir = 0;
+
+    for (u32 slot = 0u; slot < 10u; ++slot) {
+      const u32 slot_base = ai + slot * 0x80u;
+      const u32 opp = REX_LOAD_U32(slot_base + 0x330u);
+      if (opp == 0u) continue;
+      const f32 dist_sq = n09::LoadF32(base, slot_base + 0x388u);
+      if (dist_sq >= blend_radius_sq) continue;
+      const f32 dist = std::sqrt(std::max(0.0f, dist_sq));
+      if (dist >= best_dist) continue;
+
+      const i32 opp_line = static_cast<i32>(REX_LOAD_U32(opp + 0x7Cu));
+      const f32 rel_z = n09::LoadF32(base, slot_base + 0x360u);
+      if (opp_line == 7 || opp_line == 6) {
+        best_dist = dist;
+        best_dir = 2;  // blend toward RIGHT_LINE
+      } else if ((opp_line == 8 || opp_line == 9) && rel_z < 6.0f) {
+        best_dist = dist;
+        best_dir = 1;  // blend toward LEFT_LINE
+      }
+    }
+
+    if (best_dir == 0) {
+      const i32 side_l = static_cast<i32>(REX_LOAD_U32(ai + 0xA0u));
+      const i32 side_r = static_cast<i32>(REX_LOAD_U32(ai + 0xA4u));
+      if (side_l >= 0 && side_l < 10) {
+        const f32 dist_sq = n09::LoadF32(base, ai + static_cast<u32>(side_l) * 0x80u + 0x388u);
+        const f32 dist = std::sqrt(std::max(0.0f, dist_sq));
+        if (dist < best_dist) {
+          best_dist = dist;
+          best_dir = 2;
+        }
+      }
+      if (side_r >= 0 && side_r < 10) {
+        const f32 dist_sq = n09::LoadF32(base, ai + static_cast<u32>(side_r) * 0x80u + 0x388u);
+        const f32 dist = std::sqrt(std::max(0.0f, dist_sq));
+        if (dist < best_dist) {
+          best_dist = dist;
+          best_dir = 1;
+        }
+      }
+    }
+
+    if (best_dir != 0 && best_dist < blend_radius) {
+      const f32 target_w = std::clamp(1.0f - best_dist / blend_radius, 0.0f, 1.0f);
+      n09::StoreF32(base, ai + 0x1A8u, target_w);
+      if (prev_1b0 == 0) {
+        n09::StoreF32(base, ai + 0x1ACu, 0.0f);
+        REX_STORE_U32(ai + 0x1B0u, static_cast<u32>(best_dir));
+      } else {
+        f32 next_w = prev_1ac;
+        if (target_w > next_w) {
+          next_w = std::min(target_w, next_w + 0.01f);
+        } else {
+          next_w = std::max(target_w, next_w - 0.01f);
+        }
+        n09::StoreF32(base, ai + 0x1ACu, next_w);
+        REX_STORE_U32(ai + 0x1B0u,
+                      static_cast<u32>(next_w <= 0.02f ? best_dir : prev_1b0));
+      }
+      n09::g_groove_blends_active.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      const f32 next_w = std::max(0.0f, prev_1ac - 0.01f);
+      n09::StoreF32(base, ai + 0x1A8u, 0.0f);
+      n09::StoreF32(base, ai + 0x1ACu, next_w);
+      REX_STORE_U32(ai + 0x1B0u, next_w > 0.0f ? static_cast<u32>(prev_1b0) : 0u);
+    }
+  }
+
+  // 1b. Fitness (ai+0x40) late-race composure stability on ai+0xE4.
+  const f32 race_prog = n09::GetRaceProgress(base, ai);
+  if (race_prog > 0.50f) {
+    const f32 fitness = std::clamp(n09::LoadF32(base, ai + 0x40u), 0.0f, 1.0f);
+    const f32 comp = n09::LoadF32(base, ai + 0xE4u);
+    const f32 drift = (fitness - 0.5f) * 0.0015f * (race_prog - 0.5f) * 2.0f;
+    n09::StoreF32(base, ai + 0xE4u, std::clamp(comp + drift, 0.50f, 1.00f));
+  }
+
+  // 2. Wire unread MaxSpeedRatingDifferenceToDraft (ai_db+0xAC8), enable draft
+  //    partner selection on Speedways (TrackType == 0) + SuperSpeedways (1),
+  //    expand SuperSpeedway range to 45m, and bias toward higher Reputation (0x5C).
+  const u32 track_type = REX_LOAD_U32(n09::kAddrTrackType);
+  if ((track_type == 1u || track_type == 0u) && REX_LOAD_U8(ai + 0x13Cu) == 0u) {
+    f32 max_diff = 0.05f;
+    const u32 core_mgr = REX_LOAD_U32(n09::kAddrCoreMgrPtr);
+    if (core_mgr != 0u) {
+      const u32 ai_db = REX_LOAD_U32(core_mgr + 0x60u);
+      if (ai_db != 0u) {
+        const f32 db_val = n09::LoadF32(base, ai_db + 0xAC8u);
+        if (db_val > 0.0f && db_val <= 1.0f) {
+          max_diff = db_val;
+        }
+      }
+    }
+
+    const f32 max_d2 = (track_type == 1u) ? 2025.0f : 900.0f;
+    const f32 self_rating = n09::GetTrackSpeedRating(base, ai, track_type);
+    const u32 zone_offsets[3] = {0x94u, 0x98u, 0x9Cu};  // FRONT, FL, FR
+    i32 best_id = -1;
+    f32 best_score = max_d2 * 1.20f;
+
+    const i32 cur_partner = static_cast<i32>(REX_LOAD_U32(ai + 0x138u));
+    bool cur_partner_valid = false;
+
+    for (u32 z = 0u; z < 3u; ++z) {
+      const i32 slot = static_cast<i32>(REX_LOAD_U32(ai + zone_offsets[z]));
+      if (slot < 0 || slot >= 10) continue;
+      const u32 slot_base = ai + static_cast<u32>(slot) * 0x80u;
+      const u32 opp = REX_LOAD_U32(slot_base + 0x330u);
+      if (opp == 0u || static_cast<i32>(REX_LOAD_U32(opp + 0x64u)) != 3) continue;
+      const i32 opp_id = static_cast<i32>(REX_LOAD_U32(opp + 0x1680u));
+      if (opp_id < 0 || opp_id >= static_cast<i32>(n09::kMaxCars)) continue;
+      const f32 d2 = n09::LoadF32(base, slot_base + 0x388u);
+      if (d2 >= max_d2) continue;
+      const f32 opp_rating = n09::GetTrackSpeedRating(base, opp, track_type);
+      const bool rating_ok = (opp_rating >= self_rating - max_diff);
+      if (opp_id == cur_partner && rating_ok) {
+        cur_partner_valid = true;
+      }
+      if (rating_ok) {
+        const f32 opp_rep = std::clamp(n09::LoadF32(base, opp + 0x5Cu), 0.0f, 1.0f);
+        const f32 score = d2 * (1.15f - 0.30f * opp_rep);
+        if (score < best_score) {
+          best_score = score;
+          best_id = opp_id;
+        }
+      }
+    }
+
+    if (track_type == 1u) {
+      if (cur_partner != -1 && !cur_partner_valid) {
+        REX_STORE_U32(ai + 0x138u, static_cast<u32>(best_id));
+        if (best_id != -1) {
+          n09::g_draft_partners_set.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    } else {
+      REX_STORE_U32(ai + 0x138u, static_cast<u32>(best_id));
+      if (best_id != -1) {
+        n09::g_draft_partners_set.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  }
+}
+
+// ============================================================================
+// Hook 12 (Phase 2C): sub_821E1460 - Expand OP_DRAFT, OP_BATTLE (6s),
+//                                    and Dormant Bump-and-Run (OP=0xC)
+// ============================================================================
+REX_HOOK_RAW(sub_821E1460) {
+  if (!n09::AiRacecraftActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_821E1460(ctx, base);
+  }
+
+  const u32 ai = ctx.r3.u32;
+  const i32 slot_idx = ctx.r4.s32;
+  const i32 zone = ctx.r5.s32;
+
+  __imp__sub_821E1460(ctx, base);
+
+  if (ai == 0u || slot_idx < 0 || slot_idx >= 10 ||
+      static_cast<i32>(REX_LOAD_U32(ai + 0x64u)) != 3 || REX_LOAD_U32(ai + 0x11Cu) != 0u) {
+    return;
+  }
+
+  const u32 slot_base = ai + static_cast<u32>(slot_idx) * 0x80u;
+  const u32 opp = REX_LOAD_U32(slot_base + 0x330u);
+  if (opp == 0u) return;
+  const i32 opp_id = static_cast<i32>(REX_LOAD_U32(opp + 0x1680u));
+  if (opp_id < 0 || opp_id >= static_cast<i32>(n09::kMaxCars)) return;
+
+  const u32 plan_base = ai + static_cast<u32>(opp_id) * 0x28u + 0x82Cu;
+  const i32 cur_op = static_cast<i32>(REX_LOAD_U32(plan_base + 0x20u));
+  const u32 track_type = REX_LOAD_U32(n09::kAddrTrackType);
+
+  i32 total_laps = 0;
+  const f32 race_prog = n09::GetRaceProgress(base, ai, &total_laps);
+  const f32 self_drive = n09::GetLateRaceDrive(base, ai);
+  const bool clutch = (total_laps >= 4 && race_prog >= 0.75f && self_drive > 0.72f);
+
+  // 1. Recalibrated OP_BATTLE (0xD) side-by-side threshold by TrackType
+  //    (0=Speedway, 1=SuperSpeedway, 2=ShortTrack, 3=RoadCourse) with Fitness
+  //    & late-race drive (Status/Fitness/Intimidation) modulation and mid-pack clearance.
+  if ((zone == 3 || zone == 4) && cur_op != 13) {
+    const i32 front_slot = static_cast<i32>(REX_LOAD_U32(ai + 0x94u));
+    const i32 diag_slot =
+        static_cast<i32>(REX_LOAD_U32(ai + (zone == 3 ? 0x9Cu : 0x98u)));
+    const bool front_clear =
+        (front_slot == -1) ||
+        (front_slot >= 0 && front_slot < 10 &&
+         n09::LoadF32(base, ai + static_cast<u32>(front_slot) * 0x80u + 0x360u) > 12.0f);
+    const bool diag_clear =
+        (diag_slot == -1) ||
+        (diag_slot >= 0 && diag_slot < 10 &&
+         n09::LoadF32(base, ai + static_cast<u32>(diag_slot) * 0x80u + 0x360u) > 10.0f);
+    if (front_clear && diag_clear) {
+      f32 sbs_thresh = 3.5f;
+      if (track_type == 1u) sbs_thresh = 2.5f;
+      else if (track_type == 3u) sbs_thresh = 4.0f;
+
+      const f32 sbs_timer = n09::LoadF32(base, plan_base + 0x04u);
+      if (sbs_timer > sbs_thresh) {
+        n09::StoreF32(base, plan_base + 0x04u, sbs_timer * 0.25f);
+        f32 eff_self = n09::LoadF32(base, ai + 0x20u);
+        f32 eff_opp = n09::LoadF32(base, opp + 0x20u);
+        if (race_prog > 0.50f) {
+          const f32 self_fit = std::clamp(n09::LoadF32(base, ai + 0x40u), 0.0f, 1.0f);
+          const f32 opp_fit = std::clamp(n09::LoadF32(base, opp + 0x40u), 0.0f, 1.0f);
+          eff_self *= (0.90f + 0.20f * self_fit);
+          eff_opp *= (0.90f + 0.20f * opp_fit);
+        }
+        if (total_laps >= 4 && race_prog >= 0.75f) {
+          if (self_drive > 0.72f) eff_self *= 1.15f;
+          if (n09::GetLateRaceDrive(base, opp) > 0.72f) eff_opp *= 1.15f;
+        }
+        const f32 self_roll = static_cast<f32>(n09::NextLocalRand() % 100u) * eff_self;
+        const f32 opp_roll = static_cast<f32>(n09::NextLocalRand() % 100u) * eff_opp;
+        if (self_roll > opp_roll) {
+          REX_STORE_U32(plan_base + 0x20u, 13u);   // OP_BATTLE
+          REX_STORE_U32(slot_base + 0x3A4u, 3u);   // COA_BEAT (+4.0 m/s)
+          n09::g_battles_triggered.fetch_add(1, std::memory_order_relaxed);
+          if (clutch) {
+            n09::g_clutch_moves.fetch_add(1, std::memory_order_relaxed);
+          }
+        }
+      }
+    }
+    return;
+  }
+
+  if (zone != 0) {
+    return;
+  }
+
+  const f32 rel_x = n09::LoadF32(base, slot_base + 0x358u);
+  const f32 rel_z = n09::LoadF32(base, slot_base + 0x360u);
+  const f32 rel_v = n09::LoadF32(base, slot_base + 0x36Cu);
+  const f32 dist_sq = n09::LoadF32(base, slot_base + 0x388u);
+  const f32 self_spd = n09::GetCarSpeed(base, REX_LOAD_U32(ai + 0x1BCu));
+  const f32 opp_spd = n09::GetCarSpeed(base, opp);
+  const i32 cur_line = static_cast<i32>(REX_LOAD_U32(ai + 0x7Cu));
+
+  // 2. Expand OP_DRAFT (1) on SuperSpeedway (1) & Speedway (0) and peel out
+  //    to pass once a closing run builds (late-race drive boosts closing runs).
+  if ((track_type == 1u || track_type == 0u) &&
+      opp_id == static_cast<i32>(REX_LOAD_U32(ai + 0x138u))) {
+    const f32 max_draft_d2 = (track_type == 1u) ? 2025.0f : 900.0f;
+    const f32 close_thresh = (track_type == 1u) ? 7.5f : 10.0f;
+    const f32 min_draft_spd = (track_type == 1u) ? 73.0f : 67.0f;
+    if (dist_sq < max_draft_d2 && rel_v > -3.0f && opp_spd > min_draft_spd &&
+        self_spd <= opp_spd + 3.5f) {
+      const f32 draft_t = n09::LoadF32(base, plan_base + 0x08u);
+      const f32 draft_lim = n09::LoadF32(base, plan_base + 0x0Cu);
+      const f32 run_delta =
+          (track_type == 1u) ? (clutch ? 0.85f : 1.20f) : (clutch ? 0.70f : 0.90f);
+      const f32 run_z =
+          (track_type == 1u) ? (clutch ? 14.0f : 12.0f) : (clutch ? 14.0f : 12.5f);
+      const bool has_run =
+          (draft_lim > 0.0f && draft_t > draft_lim) ||
+          (self_spd > opp_spd + run_delta && rel_z < run_z && rel_z > 5.0f);
+      if (!has_run) {
+        if (cur_op != 3 && cur_op != 4 && cur_op != 11 && cur_op != 12) {
+          REX_STORE_U32(plan_base + 0x20u, 1u);   // OP_DRAFT
+          REX_STORE_U32(slot_base + 0x39Cu, 1u);  // COL_DRAFT
+          if (rel_z > close_thresh) {
+            REX_STORE_U32(slot_base + 0x3A4u, 2u);  // COA_ADVANCE
+          } else {
+            REX_STORE_U32(slot_base + 0x3A4u, 1u);  // COA_FOLLOW
+            n09::StoreF32(base, slot_base + 0x394u, n09::LoadF32(base, ai + 0x08u));
+          }
+        }
+      } else {
+        const bool clear_l = REX_LOAD_U32(ai + 0x27Cu) != 0u &&
+                             static_cast<i32>(REX_LOAD_U32(ai + 0xA0u)) == -1;
+        const bool clear_r = REX_LOAD_U32(ai + 0x280u) != 0u &&
+                             static_cast<i32>(REX_LOAD_U32(ai + 0xA4u)) == -1;
+        i32 pass_op = 0;
+        if ((cur_line == 7 || cur_line == 6) && clear_r) {
+          pass_op = 4;  // OP_PASS_OUTSIDE
+        } else if (clear_l) {
+          pass_op = 3;  // OP_PASS_INSIDE
+        } else if (clear_r) {
+          pass_op = 4;  // OP_PASS_OUTSIDE
+        }
+        if (pass_op != 0) {
+          REX_STORE_U32(plan_base + 0x20u, static_cast<u32>(pass_op));
+          n09::StoreF32(base, plan_base + 0x08u, 0.0f);
+          REX_STORE_U32(slot_base + 0x39Cu, pass_op == 4 ? 4u : 5u);
+          REX_STORE_U32(slot_base + 0x3A4u, 2u);  // COA_ADVANCE
+          n09::g_draft_runs_launched.fetch_add(1, std::memory_order_relaxed);
+          if (clutch) {
+            n09::g_clutch_moves.fetch_add(1, std::memory_order_relaxed);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Wire dormant bump-and-run (OP=0xC -> retail sub_821DA800 / opp+0xF48)
+  //    for low-Courtesy, high-Aggression AI on ShortTrack (2) or Speedway (0).
+  const bool bump_op_ok = (cur_op == 11) || (track_type == 2u && cur_op == 10);
+  if ((track_type == 2u || track_type == 0u) && bump_op_ok) {
+    const u32 opp_veh = REX_LOAD_U32(opp + 0x10F8u);
+    if (opp_veh != 0u && REX_LOAD_U32(opp_veh + 0x3AB4u) == 4u) {
+      const f32 self_aggr = n09::LoadF32(base, ai + 0x20u);
+      const f32 self_courtesy = n09::LoadF32(base, ai + 0x4Cu);
+      const f32 sim_time = n09::LoadF32(base, ai + 0x2A0u);
+      const f32 last_bump = n09::LoadF32(base, opp + 0xF48u);
+      if (self_aggr > 0.80f && self_courtesy < 0.55f && rel_z > 4.5f && rel_z < 6.5f &&
+          std::fabs(rel_x) < 1.2f && self_spd > opp_spd + 0.5f &&
+          (cur_line == 7 || cur_line == 11) && sim_time > last_bump + 15.0f) {
+        REX_STORE_U32(plan_base + 0x20u, 0xCu);
+        n09::g_bump_and_runs.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  }
+}
+
+// ============================================================================
+// Hook 13 (Phase 2D): sub_821CF5A8 - Fix Backwards +5% Dirty-Air Cheat
+// ============================================================================
+REX_HOOK_RAW(sub_821CF5A8) {
+  if (!n09::AiRacecraftActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_821CF5A8(ctx, base);
+  }
+
+  const u32 ai = ctx.r3.u32;
+  if (ai == 0u) {
+    return;
+  }
+
+  const u32 track_type = REX_LOAD_U32(n09::kAddrTrackType);
+  if (track_type == 1u || !n09::IsGreenFlag(base)) {
+    n09::StoreF32(base, ai + 0xF7Cu, 1.0f);
+    return;
+  }
+
+  const f32 wake = std::clamp(static_cast<f32>(ctx.f1.f64), 0.0f, 1.0f);
+  const f32 penalty = std::min(wake * wake * 0.018f, 0.018f);
+  n09::StoreF32(base, ai + 0xF7Cu, 1.0f - penalty);
+  if (penalty > 0.0005f) {
+    n09::g_aero_tight_ticks.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+// ============================================================================
+// Hook 14 (Phase 2F): sub_82338B18 - AI Slipstream Parity w/ Player Draft
+// ============================================================================
+REX_HOOK_RAW(sub_82338B18) {
+  if (!n09::AiRacecraftActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_82338B18(ctx, base);
+  }
+
+  const u32 veh = ctx.r3.u32;
+  if (veh != 0u && REX_LOAD_U32(veh + 0x3AB4u) == 4u && n09::IsGreenFlag(base)) {
+    const u32 draft_mgr = REX_LOAD_U32(n09::kAddrDraftMgrPtr);
+    if (draft_mgr != 0u) {
+      const f32 wx = n09::LoadF32(base, veh + 17544u);
+      const f32 wy = n09::LoadF32(base, veh + 17548u);
+      const f32 wz = n09::LoadF32(base, veh + 17552u);
+      if (std::fabs(wx) + std::fabs(wy) + std::fabs(wz) > 1e-4f) {
+        PPCContext sub_ctx = ctx;
+        sub_ctx.r3.u64 = draft_mgr;
+        sub_ctx.r4.s64 = 3;
+        sub_821B0B00(sub_ctx, base);
+        const f32 raw_mult = static_cast<f32>(sub_ctx.f1.f64);
+        if (std::isfinite(raw_mult)) {
+          const f32 mult = std::clamp(raw_mult, 0.5f, 2.0f);
+          if (std::fabs(mult - 1.0f) > 0.001f) {
+            n09::GuestFloatGuard gx(base, veh + 17544u, wx * mult);
+            n09::GuestFloatGuard gy(base, veh + 17548u, wy * mult);
+            n09::GuestFloatGuard gz(base, veh + 17552u, wz * mult);
+            __imp__sub_82338B18(ctx, base);
+            n09::g_slipstream_synced.fetch_add(1, std::memory_order_relaxed);
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  REX_MUSTTAIL return __imp__sub_82338B18(ctx, base);
+}
+
+// ============================================================================
+// Hook 15 (Phase 3A): sub_821DC0E8 - Eliminate Throttle+Brake Drag
+// ============================================================================
+REX_HOOK_RAW(sub_821DC0E8) {
+  if (!n09::AiControlsActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_821DC0E8(ctx, base);
+  }
+
+  const u32 ai = ctx.r3.u32;
+  __imp__sub_821DC0E8(ctx, base);
+
+  if (ai != 0u && static_cast<i32>(REX_LOAD_U32(ai + 0x64u)) == 3) {
+    const f32 brake = n09::LoadF32(base, ai + 0x240u);
+    const f32 throttle = n09::LoadF32(base, ai + 0x238u);
+    if (brake > 0.05f && throttle > 0.0f) {
+      const f32 max_t = std::max(0.0f, 1.0f - brake * 4.0f);
+      if (throttle > max_t) {
+        n09::StoreF32(base, ai + 0x238u, max_t);
+        n09::g_brake_drag_fixed.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  }
+}
+
+// ============================================================================
+// Hook 16 (Phase 3B & 3D): sub_821D3790 - Pit/Caution Spacing & Smooth Cliffs
+// ============================================================================
+REX_HOOK_RAW(sub_821D3790) {
+  if (!n09::AiControlsActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_821D3790(ctx, base);
+  }
+
+  const u32 ai = ctx.r3.u32;
+  if (ai == 0u) {
+    REX_MUSTTAIL return __imp__sub_821D3790(ctx, base);
+  }
+
+  const i32 mode = static_cast<i32>(REX_LOAD_U32(ai + 0x64u));
+  const u32 self_car = REX_LOAD_U32(ai + 0x1BCu);
+  const u32 self_veh = self_car != 0u ? REX_LOAD_U32(self_car + 0x10F8u) : 0u;
+
+  // Phase 3D: read-only forward hazard spacing in pit-exit (8) or active
+  // yellow caution (rules+0xF0 in 1..4) ONLY — NEVER during rolling starts (7)
+  // or restart formation (5/6), and NEVER call sub_821CFDF0 (which wipes slots).
+  const u32 core_mgr_3d = REX_LOAD_U32(n09::kAddrCoreMgrPtr);
+  const u32 rules_3d = core_mgr_3d != 0u ? REX_LOAD_U32(core_mgr_3d + 0x3Cu) : 0u;
+  const u32 flag_3d = rules_3d != 0u ? REX_LOAD_U32(rules_3d + 0xF0u) : 0u;
+  const bool in_active_caution_3d =
+      (mode == 12 || mode == 13 || mode == 14) && flag_3d >= 1u && flag_3d <= 4u;
+  if ((mode == 8 || in_active_caution_3d) && self_car != 0u && self_veh != 0u &&
+      REX_LOAD_U32(self_car + 0x16B8u) == 0u) {
+    const u32 mgr = REX_LOAD_U32(n09::kAddrRaceMgrPtr);
+    const u32 wp0 = REX_LOAD_U32(ai + 0x2D8u);
+    if (mgr != 0u && wp0 != 0u) {
+      f32 fx = n09::LoadF32(base, wp0 + 0x3Cu);
+      f32 fz = n09::LoadF32(base, wp0 + 0x44u);
+      const f32 flen = std::hypot(fx, fz);
+      if (flen > 1e-4f) {
+        fx /= flen;
+        fz /= flen;
+        const f32 rx = fz;
+        const f32 rz = -fx;
+        const f32 sx = n09::LoadF32(base, self_veh + 0x3E58u);
+        const f32 sz = n09::LoadF32(base, self_veh + 0x3E60u);
+        const f32 self_spd = n09::GetCarSpeed(base, self_car);
+        const u32 self_pit = REX_LOAD_U32(ai + 0x11Cu);
+        const u32 race_cnt =
+            std::min<u32>(REX_LOAD_U32(mgr + n09::kMgrRaceCountOffset), n09::kMaxCars);
+
+        for (u32 i = 0u; i < race_cnt; ++i) {
+          const u32 opp = REX_LOAD_U32(mgr + n09::kMgrCarArrayOffset + i * 4u);
+          if (opp == 0u || opp == self_car) continue;
+          if (REX_LOAD_U32(opp + 0x64u) == 1u || REX_LOAD_U32(opp + 0x68u) == 6u) {
+            continue;
+          }
+          if (REX_LOAD_U32(opp + 0x11Cu) != self_pit) continue;
+          const u32 opp_veh = REX_LOAD_U32(opp + 0x10F8u);
+          if (opp_veh == 0u) continue;
+          const f32 dx = n09::LoadF32(base, opp_veh + 0x3E58u) - sx;
+          const f32 dz = n09::LoadF32(base, opp_veh + 0x3E60u) - sz;
+          const f32 fwd = dx * fx + dz * fz;
+          const f32 lat = std::fabs(dx * rx + dz * rz);
+          if (fwd > 2.0f && fwd < 18.0f && lat < 1.75f) {
+            const f32 opp_spd = n09::GetCarSpeed(base, opp);
+            // Only intervene for genuinely stopped/wrecked/crawling obstacles
+            // under caution, never normal high-speed caution deceleration or pacing.
+            const bool hazard_ahead =
+                (mode == 8) ? (opp_spd < self_spd - 6.0f || opp_spd < 12.0f)
+                            : (opp_spd < 12.0f && fwd < 16.0f);
+            if (hazard_ahead) {
+              const f32 safe_spd = std::max(0.0f, opp_spd + (fwd - 6.0f) * 0.5f);
+              if (safe_spd < n09::LoadF32(base, ai + 0x2B8u)) {
+                n09::StoreF32(base, ai + 0x2B8u, safe_spd);
+                n09::g_caution_pit_avoids.fetch_add(1, std::memory_order_relaxed);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const f32 in_brake = n09::LoadF32(base, ai + 0x240u);
+  const f32 cur_spd = n09::LoadF32(base, ai + 0x254u);
+  const f32 soft_cap = n09::LoadF32(base, ai + 0x80u);
+
+  __imp__sub_821D3790(ctx, base);
+
+  // Phase 3B: smooth overspeed & ai+0x80 soft-cap cliffs during green-flag
+  // racing while leaving retail rear-grip TC and front-lock ABS untouched.
+  if (mode == 3 && self_veh != 0u && in_brake == 0.0f) {
+    const bool tc_inactive = n09::LoadF32(base, self_veh + 0x41B4u) >= 0.75f &&
+                             n09::LoadF32(base, self_veh + 0x42CCu) >= 0.75f;
+    const bool abs_inactive = n09::LoadF32(base, self_veh + 0x3F84u) >= 0.75f &&
+                              n09::LoadF32(base, self_veh + 0x409Cu) >= 0.75f;
+    if (tc_inactive && abs_inactive) {
+      const f32 eff_target =
+          std::min(n09::LoadF32(base, ai + 0x2B8u), n09::LoadF32(base, ai + 0x84u));
+      const f32 excess = cur_spd - eff_target;
+      const f32 soft_over = cur_spd - soft_cap;
+      const bool case1 = (excess > 0.0f && excess < 2.5f);
+      const bool case2 = (!case1 && soft_over > 0.0f && soft_over < 3.0f && excess <= 0.0f);
+      if (case1 || case2) {
+        PPCContext sub_ctx = ctx;
+        sub_ctx.r3.u64 = self_veh;
+        sub_823393F0(sub_ctx, base);
+        const f32 cruise = static_cast<f32>(sub_ctx.f1.f64);
+
+        sub_ctx = ctx;
+        sub_ctx.r3.u64 = self_veh;
+        sub_823393C0(sub_ctx, base);
+        const f32 coast = static_cast<f32>(sub_ctx.f1.f64);
+
+        f32 new_thr = 0.0f;
+        f32 new_brk = 0.0f;
+        if (case1) {
+          const f32 t = std::clamp(excess / 2.2f, 0.0f, 1.0f);
+          new_thr = cruise + (coast - cruise) * t;
+          new_brk = (excess > 1.8f) ? std::min(0.15f, (excess - 1.8f) * 0.04f) : 0.0f;
+        } else {
+          const f32 t = std::clamp(soft_over / 3.0f, 0.0f, 1.0f);
+          new_thr = cruise + (0.15f - cruise) * t;
+          new_brk = (soft_over > 2.0f) ? 0.025f * (soft_over - 2.0f) : 0.0f;
+        }
+
+        const f32 thr_ceil = n09::LoadF32(base, ai + 0x134u);
+        if (new_thr > thr_ceil) new_thr = thr_ceil;
+        new_thr -= std::fabs(n09::LoadF32(base, n09::kAddrGlobalThrSub));
+        if (new_thr < 0.0f) new_thr = 0.0f;
+        n09::StoreF32(base, ai + 0x238u, new_thr);
+        n09::StoreF32(base, ai + 0x240u, new_brk);
+        n09::g_throttle_cliffs_smoothed.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  }
+}
+
+// ============================================================================
+// Hook 17 (Phase 3C): sub_821D4D10 - Fix >100m Caution Catch-Up Pack Split
+// ============================================================================
+REX_HOOK_RAW(sub_821D4D10) {
+  if (!n09::AiControlsActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_821D4D10(ctx, base);
+  }
+
+  const u32 ai = ctx.r3.u32;
+  const i32 car_ahead_id = ctx.r4.s32;
+
+  __imp__sub_821D4D10(ctx, base);
+
+  if (ai == 0u || car_ahead_id < 0) {
+    return;
+  }
+  const i32 mode = static_cast<i32>(REX_LOAD_U32(ai + 0x64u));
+  if (mode != 12 && mode != 13 && mode != 14) {
+    return;
+  }
+  const u32 self_car = REX_LOAD_U32(ai + 0x1BCu);
+  if (self_car == 0u || REX_LOAD_U32(self_car + 0x16B8u) != 0u) {
+    return;  // Exclude pace car
+  }
+  const u32 core_mgr = REX_LOAD_U32(n09::kAddrCoreMgrPtr);
+  const u32 rules = core_mgr != 0u ? REX_LOAD_U32(core_mgr + 0x3Cu) : 0u;
+  const u32 flag_state = rules != 0u ? REX_LOAD_U32(rules + 0xF0u) : 0u;
+  // Active yellow caution ONLY — never during rolling starts (7) or restarts (5/6).
+  if (flag_state < 1u || flag_state > 4u) {
+    return;
+  }
+  const f32 pace_spd = rules != 0u ? n09::LoadF32(base, rules + 0x3Cu) : 0.0f;
+  const f32 ret_spd = static_cast<f32>(ctx.f1.f64);
+  if (pace_spd <= 10.0f || ret_spd > pace_spd * 0.92f) {
+    return;
+  }
+  const u32 race_mgr = REX_LOAD_U32(n09::kAddrRaceMgrPtr);
+  if (race_mgr == 0u) {
+    return;
+  }
+
+  PPCContext sub_ctx = ctx;
+  sub_ctx.r3.u64 = race_mgr;
+  sub_ctx.r4.s64 = car_ahead_id;
+  sub_82235278(sub_ctx, base);
+  const u32 car_ahead = sub_ctx.r3.u32;
+  if (car_ahead == 0u) {
+    return;
+  }
+
+  sub_ctx = ctx;
+  sub_ctx.r3.u64 = ai;
+  sub_ctx.r4.u64 = car_ahead;
+  sub_821CFB30(sub_ctx, base);
+  const f32 gap = static_cast<f32>(sub_ctx.f1.f64);
+  if (gap <= 100.0f) {
+    return;
+  }
+
+  // Read-only 25m clearance scan across race_mgr (OpponentSlot is stale in modes 12..14).
+  const u32 self_veh = REX_LOAD_U32(self_car + 0x10F8u);
+  if (self_veh != 0u) {
+    const f32 sx = n09::LoadF32(base, self_veh + 0x3E58u);
+    const f32 sz = n09::LoadF32(base, self_veh + 0x3E60u);
+    const u32 race_cnt =
+        std::min<u32>(REX_LOAD_U32(race_mgr + n09::kMgrRaceCountOffset), n09::kMaxCars);
+    for (u32 i = 0u; i < race_cnt; ++i) {
+      const u32 other = REX_LOAD_U32(race_mgr + n09::kMgrCarArrayOffset + i * 4u);
+      if (other == 0u || other == self_car) continue;
+      if (REX_LOAD_U32(other + 0x64u) == 1u || REX_LOAD_U32(other + 0x68u) == 6u) {
+        continue;
+      }
+      const u32 oveh = REX_LOAD_U32(other + 0x10F8u);
+      if (oveh == 0u) continue;
+      const f32 dx = n09::LoadF32(base, oveh + 0x3E58u) - sx;
+      const f32 dz = n09::LoadF32(base, oveh + 0x3E60u) - sz;
+      if (dx * dx + dz * dz < 625.0f) {
+        return;  // Car within 25m; don't rush catch-up
+      }
+    }
+  }
+
+  const f32 catchup_spd = std::min(pace_spd * 1.35f, n09::LoadF32(base, ai + 0x84u));
+  if (catchup_spd > ret_spd) {
+    ctx.f1.f64 = static_cast<f64>(catchup_spd);
+    if (n09::LoadF32(base, ai + 0x2B8u) <= pace_spd * 0.92f) {
+      n09::StoreF32(base, ai + 0x2B8u, catchup_spd);
+    }
+    n09::g_caution_catchups_fixed.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+// ============================================================================
+// Hook 18 (Phase 3E-1): sub_821D27E8 - Spin Detection Under Active Caution
+//   (Self-contained per-car check; NEVER mutates shared global rules+0xF0)
+// ============================================================================
+REX_HOOK_RAW(sub_821D27E8) {
+  if (!n09::AiControlsActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_821D27E8(ctx, base);
+  }
+
+  const u32 ai = ctx.r3.u32;
+  const u32 core_mgr = REX_LOAD_U32(n09::kAddrCoreMgrPtr);
+  const u32 rules = core_mgr != 0u ? REX_LOAD_U32(core_mgr + 0x3Cu) : 0u;
+  const u32 flag_state = rules != 0u ? REX_LOAD_U32(rules + 0xF0u) : 0u;
+
+  if (flag_state == 0u) {
+    REX_MUSTTAIL return __imp__sub_821D27E8(ctx, base);
+  }
+
+  // Only run self-contained per-car spin check during active yellow caution
+  // (1..4) — never mutate rules+0xF0 and never touch rolling starts (7).
+  if (ai != 0u && flag_state >= 1u && flag_state <= 4u &&
+      REX_LOAD_U32(ai + 0x11Cu) == 0u) {
+    const i32 mode = static_cast<i32>(REX_LOAD_U32(ai + 0x64u));
+    if (mode != 12 && mode != 13 && mode != 14) {
+      return;
+    }
+    const i32 line_id = static_cast<i32>(REX_LOAD_U32(ai + 0x7Cu));
+    if (line_id <= 4) {
+      return;  // Already in recovery
+    }
+    const u32 self_car = REX_LOAD_U32(ai + 0x1BCu);
+    if (self_car == 0u || REX_LOAD_U32(self_car + 0x16B8u) != 0u) {
+      return;  // Exclude pace car
+    }
+    const u32 self_veh = REX_LOAD_U32(self_car + 0x10F8u);
+    if (self_veh == 0u) {
+      return;
+    }
+
+    const f32 vx = n09::LoadF32(base, self_veh + 0x3AA4u);
+    const f32 vz = n09::LoadF32(base, self_veh + 0x3AACu);
+    const f32 spd = std::hypot(vx, vz);
+    i32 spin_cnt = static_cast<i32>(REX_LOAD_U32(ai + 0x28Cu));
+
+    if (spd > 2.0f) {
+      const f32 yaw = n09::LoadF32(base, self_veh + 0x3E68u);
+      f32 diff = std::atan2(-vx, -vz) - yaw;
+      constexpr f32 kPi = 3.14159265358979323846f;
+      if (diff > kPi) diff -= 2.0f * kPi;
+      else if (diff < -kPi) diff += 2.0f * kPi;
+      if (std::fabs(diff) > 0.55f) {
+        spin_cnt += 5;
+      } else if (spin_cnt > 0) {
+        spin_cnt -= 1;
+      }
+    } else if (spin_cnt > 0) {
+      spin_cnt -= 1;
+    }
+
+    REX_STORE_U32(ai + 0x28Cu, static_cast<u32>(spin_cnt));
+    const i32 spin_thresh = static_cast<i32>(REX_LOAD_U32(ai + 0x124u));
+    if (spin_thresh > 0 && spin_cnt > spin_thresh) {
+      REX_STORE_U32(ai + 0x28Cu, 0u);
+      n09::StoreF32(base, ai + 0xF18u, 0.0f);
+      REX_STORE_U32(ai + 0x1D4u, 0u);
+      REX_STORE_U32(ai + 0x7Cu, 0u);
+      n09::g_caution_spins_detected.fetch_add(1, std::memory_order_relaxed);
+    }
+    return;
+  }
+
+  REX_MUSTTAIL return __imp__sub_821D27E8(ctx, base);
+}
+
+// ============================================================================
+// Hook 19 (Phase 3E-2): sub_821DBDB8 - Traffic-Safe Spin Rejoin Throttle Hold
+// ============================================================================
+REX_HOOK_RAW(sub_821DBDB8) {
+  if (!n09::AiControlsActive()) [[unlikely]] {
+    REX_MUSTTAIL return __imp__sub_821DBDB8(ctx, base);
+  }
+
+  const u32 ai = ctx.r3.u32;
+  __imp__sub_821DBDB8(ctx, base);
+
+  if (ai == 0u || n09::LoadF32(base, ai + 0x238u) <= 0.1f) {
+    return;
+  }
+  const u32 self_car = REX_LOAD_U32(ai + 0x1BCu);
+  const u32 self_veh = self_car != 0u ? REX_LOAD_U32(self_car + 0x10F8u) : 0u;
+  const u32 mgr = REX_LOAD_U32(n09::kAddrRaceMgrPtr);
+  if (self_veh == 0u || mgr == 0u) {
+    return;
+  }
+
+  const f32 sx = n09::LoadF32(base, self_veh + 0x3E58u);
+  const f32 sz = n09::LoadF32(base, self_veh + 0x3E60u);
+  const u32 race_cnt = std::min<u32>(REX_LOAD_U32(mgr + n09::kMgrRaceCountOffset), n09::kMaxCars);
+
+  for (u32 i = 0u; i < race_cnt; ++i) {
+    const u32 other_car = REX_LOAD_U32(mgr + n09::kMgrCarArrayOffset + i * 4u);
+    if (other_car == 0u || other_car == self_car) continue;
+    if (REX_LOAD_U32(other_car + 0x64u) == 1u || REX_LOAD_U32(other_car + 0x68u) == 6u) {
+      continue;
+    }
+    const u32 oveh = REX_LOAD_U32(other_car + 0x10F8u);
+    if (oveh == 0u) continue;
+    const f32 ovx = n09::LoadF32(base, oveh + 0x3AA4u);
+    const f32 ovz = n09::LoadF32(base, oveh + 0x3AACu);
+    const f32 ospd = std::hypot(ovx, ovz);
+    if (ospd < 18.0f) continue;
+
+    const f32 dx = sx - n09::LoadF32(base, oveh + 0x3E58u);
+    const f32 dz = sz - n09::LoadF32(base, oveh + 0x3E60u);
+    const f32 d2 = dx * dx + dz * dz;
+    if (d2 > 2025.0f || d2 < 4.0f) continue;
+
+    const f32 vx_dir = ovx / ospd;
+    const f32 vz_dir = ovz / ospd;
+    const f32 along = dx * vx_dir + dz * vz_dir;
+    const f32 perp = std::fabs(dx * (-vz_dir) + dz * vx_dir);
+    const f32 ttc = along / ospd;
+    if (along > 0.0f && ttc < 2.2f && perp < 6.5f) {
+      n09::StoreF32(base, ai + 0x238u, 0.0f);
+      n09::StoreF32(base, ai + 0x240u, 1.0f);
+      n09::g_unsafe_rejoins_held.fetch_add(1, std::memory_order_relaxed);
+      break;
+    }
+  }
+}
+
+// ============================================================================
+// Diagnostic Hook (Read-Only): sub_82298660 - Flag State Transitions
+// ============================================================================
+REX_HOOK_RAW(sub_82298660) {
+  const u32 rules = ctx.r3.u32;
+  const u32 prev_flag = rules != 0u ? REX_LOAD_U32(rules + 0xF0u) : 0xFFFFFFFFu;
+  const i32 next_flag = ctx.r4.s32;
+  const i32 trigger_id = ctx.r5.s32;
+
+  __imp__sub_82298660(ctx, base);
+
+  static std::atomic<u32> s_flag_logs{0};
+  if (s_flag_logs.fetch_add(1, std::memory_order_relaxed) < 64u) {
+    REXLOG_INFO("[AI] FlagState: prev={} -> next={} trigger_car={}",
+                prev_flag, next_flag, trigger_id);
+  }
+}
+
+// ============================================================================
+// Diagnostic Hook (Read-Only): sub_822901B8 - Caution Trigger Detection
+// ============================================================================
+REX_HOOK_RAW(sub_822901B8) {
+  const u32 rules = ctx.r3.u32;
+  const i32 car_id = ctx.r4.s32;
+  const u32 caller_lr = static_cast<u32>(ctx.lr);
+
+  __imp__sub_822901B8(ctx, base);
+
+  if (ctx.r3.s32 != 0 && caller_lr == 0x8229DF38u) {
+    static std::atomic<u32> s_detect_logs{0};
+    if (s_detect_logs.fetch_add(1, std::memory_order_relaxed) < 32u) {
+      const u32 flag_val = rules != 0u ? REX_LOAD_U32(rules + 0xF0u) : 0xFFFFFFFFu;
+      i32 car_mode = -1;
+      f32 car_spd = -1.0f;
+      const u32 mgr = REX_LOAD_U32(n09::kAddrRaceMgrPtr);
+      if (mgr != 0u) {
+        const u32 race_cnt =
+            std::min<u32>(REX_LOAD_U32(mgr + n09::kMgrRaceCountOffset), n09::kMaxCars);
+        for (u32 i = 0u; i < race_cnt; ++i) {
+          const u32 car = REX_LOAD_U32(mgr + n09::kMgrCarArrayOffset + i * 4u);
+          if (car != 0u && static_cast<i32>(REX_LOAD_U32(car + 0x1680u)) == car_id) {
+            car_mode = static_cast<i32>(REX_LOAD_U32(car + 0x64u));
+            car_spd = n09::GetCarSpeed(base, car);
+            break;
+          }
+        }
+      }
+      REXLOG_INFO("[AI] CautionDetect: car_id={} reason={} mode={} speed={:.2f} flag={}",
+                  car_id, ctx.r3.s32, car_mode, car_spd, flag_val);
     }
   }
 }

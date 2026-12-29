@@ -15,8 +15,10 @@ Every overhaul phase is controlled from `[nascar09]` in `nascar09.toml` (`src/n0
 | `ai_preset` | `"enhanced"` | `"stock"`, `"enhanced"`, `"simulation"` | Master preset. `"stock"` bypasses all AI hooks via `REX_MUSTTAIL` for exact retail Xbox 360 parity. |
 | `ai_rubber_banding` | `"off"` | `"off"`, `"mild"`, `"stock"` | Rubber-banding mode (wired in Phase 4). |
 | `ai_bugfixes` | `true` | `true` / `false` | Enables Phase 1 retail AI bug fixes and 43-car threat scanning. |
+| `ai_racecraft` | `true` | `true` / `false` | Enables Phase 2 retail AI racecraft expansion (groove blender, driver ratings, drafting, aero tight, slipstream parity). |
+| `ai_controls` | `true` | `true` / `false` | Enables Phase 3 retail AI controls smoothness, caution/pit spacing, and spin recovery. |
 
-At unload, `n09::LogAiStats()` logs a `[AI] Stats:` summary line with live counters for every Phase 1 hook.
+At unload, `n09::LogAiStats()` logs a `[AI] Stats:` summary line with live counters for every Phase 1–3 hook.
 
 ---
 
@@ -46,22 +48,38 @@ Separately:
 
 | Offset | Meaning |
 | :--- | :--- |
+| `+0x20` | `Aggression` rating (`0..1`) |
+| `+0x24` | `ShortTrack` speed rating (`TrackType == 2`) |
+| `+0x28` | `SuperSpeedway` speed rating (`TrackType == 1`) |
+| `+0x2C` | `Speedway` speed rating (`TrackType == 0`) |
+| `+0x30` | `RoadCourse` speed rating (`TrackType == 3`) |
+| `+0x40` | `Fitness` rating (`0..1`; late-race composure & battle stamina) |
+| `+0x44` | `Intimidation` rating (`0..1`) |
+| `+0x48` | `Status` rating (`0..1`) |
+| `+0x4C` | `Courtesy` rating (`0..1`; groove separation, yielding, bump-and-run gate) |
+| `+0x5C` | `Reputation` rating (`0..1`; draft attraction & yielding pressure) |
+| `+0x60` | `ChaseRating` (**intentionally unused in-race** — reserved for Season Mode *The Chase* automatic selection) |
 | `+0x64` | Driving mode (`0=STOPPED`, `1=RETIRED`, `3=RACING`, `4=RESTART`, `5..8=PIT_*`, `9..14=FORMATION/CAUTION`) |
 | `+0x68` | Pit-stop phase (`0=NONE` .. `6=IN_PITSTALL` .. `9=DRIVING_AWAY_FROM_STALL`) |
 | `+0x7C` | Current line (`6=SUPER_LEFT`, `7=LEFT`, `8=RIGHT`, `9=SUPER_RIGHT`, `10=PASSING`, `11=FASTEST`, `12=PACE`) |
 | `+0x80` / `+0x84` | Soft / hard mode speed caps (m/s) |
 | `+0x94..0xB0` | 8 directional zone slot indices (`0=FRONT`, `1=FL`, `2=FR`, `3=SIDE_L`, `4=SIDE_R`, `5=RL`, `6=RR`, `7=REAR`) |
+| `+0xE4` | Live composure / intimidation pressure meter (`f32`) |
 | `+0x10C` | On-track flag (`u8`) |
 | `+0x118` | Branch / pit-road ID |
 | `+0x130` | Scanner dirty flag (`u8`) |
 | `+0x138` | Draft partner slot/car index (`-1` = none) |
-| `+0x1BC` | Self `Car*` (`+0x10F8` = `veh*`, `+0x1680` = car array index) |
+| `+0x1BC` | Self `Car*` (`+0x10F8` = `veh*`, `+0x1680` = car array index, `+0x16B8` = pace-car flag) |
 | `+0x27C` / `+0x280` | `clear_left` / `clear_right` lane-change clearance flags |
 | `+0x2B8` | Instantaneous target speed (m/s) |
 | `+0x2D8..` | Lookahead waypoint pointer ring (`wp[0..19]`) |
 | `+0x32C..` | `OpponentSlot[10]` (stride `0x80`: `+0x04 carPtr`, `+0x2C rel_x`, `+0x34 rel_z`, `+0x5C distSq`, `+0x6C TTC`, `+0x70 COL_*`, `+0x78 COA_*`) |
 | `+0xF68` / `+0xF6C` | Last lane-change reason code (`23=draft`, `24=pass outside`, `25=pass inside`) / target car ID |
 | `+0xF88` | Rubber-banding speed multiplier written by `sub_8223B508` |
+
+Verified global enum & flag state:
+- **`TrackType` (`0x82C84C98`):** `0 = Speedway`, `1 = SuperSpeedway`, `2 = ShortTrack`, `3 = RoadCourse` (verified from `sub_821CFC90` / `sub_821D84B0` / `sub_8231422C`).
+- **Race flag state (`rules+0xF0`, where `rules = *(core_mgr + 0x3C)` and `core_mgr = *(0x82C2C8CC)`):** `0 = green flag`, `1..4 = active yellow caution`, `7 = rolling start`.
 
 ---
 
@@ -82,7 +100,7 @@ Separately:
 8. **4-behind / 6-ahead spline blind spot (`sub_821CFDF0`):** Stops once `slots[9]` fills with no 2D distance pruning, and forward walk forgets to skip `IN_PITSTALL (pitPhase == 6)`.
 9. **Blind `force=1` merges & quarter-panel chops (`sub_821DEE38`, `sub_821DF6D0`, `sub_821DD420`, `sub_821D41A0`):** Hardcoded `force=1`, direct `line_id` writes ignoring `clear_left/right`, and `halfLen` shrinking from `4.5 m` to `2.25 m` inside `6 m`.
 10. **Pit-road & caution blindness (`sub_821E4048`, `sub_821D3790`):** Skips scanner/classifier during pit driving and yellow file-up while flooring speed at `paceSpeed * 0.90`.
-11. **Wreck-plowing hazard bugs (`sub_821D18F8`):** Hazard TTL is only `0.10–0.30s`; `TrackType == 3` (`Speedway`) overwrites hazard bounds to `[+1.0, -1.0]`, disabling lateral wreck avoidance.
+11. **Wreck-plowing hazard bugs (`sub_821D18F8`):** Real lateral wreck-hazard TTL is only `0.10–0.30s`. Separately, `[+1.0, -1.0]` (`min_lat > max_lat`) is EA's intentional speed-only hazard sentinel used during caution/restart (`0x82AD2330` 5-second timer) and on Road Courses (`TrackType == 3`); mutating it into a physical lateral box creates phantom obstacles during caution.
 
 ### Steering, High-Speed Stability & Spin Recovery
 12. **Unfiltered AI steering (`sub_821D35B8`, `sub_821D3D58`):** Raw `ai+0x22C` bypasses the `ai+0xFF4` slew filter; wheelspin `ai+0x1D8 >= 5` bypasses lateral smoothing.
@@ -106,25 +124,54 @@ Separately:
 | `sub_821CFDF0` | `REX_HOOK_RAW` | Replaces 1D 4-behind/6-ahead walk with full 43-car 2D nearest-threat scan (skipping `IN_PITSTALL`, `RETIRED`, and out-of-range IDs). |
 | `sub_821D5798` | `REX_HOOK_RAW` | Extends lookahead ring past `wp[7]` (`wp[8..10]`) after base fill. |
 | `sub_821DC940` | `REX_HOOK_RAW` | Extends lookahead ring past `wp[7]` (`wp[8..10]`) after waypoint advance and clears passed/expired hazard state (`ai+0xF34`, `ai+0xF2C..0xF30`, `ai+0x1C0`) with lap-length wrap-around. |
-| `sub_821D18F8` | `REX_HOOK_RAW` | Removes `TrackType == 3` `[+1.0, -1.0]` hazard width collapse, ensures `min_lat <= max_lat`, and enforces `0.85s` minimum TTL. |
+| `sub_821D18F8` | `REX_HOOK_RAW` | Preserves EA's intentional `[+1.0, -1.0]` (`min_lat > max_lat`) speed-only sentinel untouched (fixing caution phantom obstacles), and enforces `0.85s` minimum TTL on real physical lateral wreck hazards (`min_lat <= max_lat`). |
 | `sub_821D41A0` | `REX_HOOK_RAW` | Read-only-safe post-hook promoting `(-3.10 m, +3.10 m)` quarter-panel overlaps into `SIDE_L/R` (never writes `.rdata`). |
-| `sub_821DA550` | `REX_HOOK_RAW` | Strips blind `force=1` during green-flag on-track racing between racing lines (`5..14`). |
-| `sub_821DF6D0` | `REX_HOOK_RAW` | Snapshots/rolls back blind direct `line_id` courtesy/block mutations when target side is occupied. |
-
-### Diagnostics Counters (`LogAiStats`)
-- `outside_lane_fixed`
-- `outside_pass_brake_fixed`
-- `draft_fastest_line_fixed`
-- `scanner_runs`
-- `waypoints_extended`
-- `hazards_fixed`
-- `hazards_cleared_past`
-- `blind_merges_prevented`
+| `sub_821DA550` | `REX_HOOK_RAW` | Strips blind `force=1` during green-flag on-track racing between racing lines (`5..14`). *(Also hosts Phase 2 lane-blend & cooldown tuning.)* |
+| `sub_821DF6D0` | `REX_HOOK_RAW` | Snapshots/rolls back blind direct `line_id` courtesy/block mutations when target side is occupied. *(Also hosts Phase 2 closing-speed deadzone & driver-rating yield logic.)* |
 
 ---
 
-## 5. Planned Roadmap (Pending Phase 1 Verification)
+## 5. Phase 2 Implementation (`ai_racecraft` — Expanding Dormant Retail Systems)
 
-- **Phase 2 — Racecraft, Passing, Multi-Groove & Pack/Drafting:** Closing-speed & courtesy fixes (`sub_821DF6D0`), faster lane-change blend (`sub_821DA550`), Speedway & SuperSpeedway drafting, `OP_BUMP` / `OP_BLOCK`, realistic `OP_BATTLE` timer.
-- **Phase 3 — Smooth Controls, Wreck/Caution/Pit Intelligence & Spin Recovery:** Smooth throttle/brake controller (`sub_821D3790`, `sub_821DC0E8`), AI steering slew filter (`sub_821D35B8`, `sub_821D3D58`), caution/pit spacing & `>100 m` catch-up (`sub_821E4048`, `sub_821D4D10`), active spin recovery (`sub_821D27E8`, `sub_821DBDB8`).
+Rather than rewriting steering, pathing, or race starts from scratch, Phase 2 unlocks and recalibrates EA's existing dormant and half-wired calculations while keeping retail steering (`sub_821D2F00`), pathing (`sub_821D9668`, `sub_821DDEB8`, `sub_821D3D58`), and race starts (`rules+0xF0`) intact. All green-flag enhancements gate on `IsGreenFlag(base)` (`rules+0xF0 == 0`).
+
+| Hook | Type | Expansion Summary |
+| :--- | :--- | :--- |
+| `sub_821DA550` | `REX_HOOK_RAW` | Increases retail lane `blend_step` from `0.005` (`~3.33s`) to `0.011` (`~1.5s`) and trims post-pass cooldowns above `2.0s` by `0.60×` during green-flag `mode == 3`. |
+| `sub_821DF6D0` | `REX_HOOK_RAW` | Narrows closing-speed deadzone (`rel_z 8..30 m`, `rel_v <= -1.2`) so faster cars pick a lane before hitting the `7–8 m` `COA_FOLLOW` wall; wires `ai+0xE4` Intimidation composure, `ai+0x4C` Courtesy, and `ai+0x5C` Reputation safe high-lane yielding (`rules+0xF0 == 0`). |
+| `sub_821DAB08` | `REX_HOOK_RAW` | Fixes wrong-waypoint bug when `ai+0xF18 <= 0` in `mode == 3` by querying `sub_821D9668` with the car's active `ai+0x7C` line. |
+| `sub_821E3408` | `REX_HOOK_RAW` | Revives EA's dead `FASTEST_LINE (11)` multi-groove proximity blender (fixing the `loc_821E3AFC` `opp+0x48` vs `opp+0x7C` bug; Courtesy scales separation radius `24..34 m`), adds `Fitness` late-race composure stability on `ai+0xE4` (`race_prog > 0.50`), wires unread `MaxSpeedRatingDifferenceToDraft` (`ai_db+0xAC8`), biases draft attraction toward higher `Reputation (0x5C)`, and enables partner selection on SuperSpeedways (`1`, `45 m`) + Speedways (`0`, `30 m`). |
+| `sub_821E1460` | `REX_HOOK_RAW` | Expands `OP_DRAFT` runs & peel-outs (`SS=45 m / close=7.5 m`, `Speedway=30 m / close=10 m`), recalibrates `OP_BATTLE (0xD)` side-by-side thresholds (`2.5s` SS, `3.5s` Speedway/ShortTrack, `4.0s` RoadCourse) with mid-pack clearance, `Fitness`, and `GetLateRaceDrive` (`0.35*Status + 0.35*Fitness + 0.30*Intimidation`, triggered when `total_laps >= 4 && race_prog >= 0.75 && self_drive > 0.72`; `ChaseRating +0x60` intentionally excluded), and wires dormant bump-and-run (`OP=0xC` → `sub_821DA800`) gated by `Aggression > 0.80`, `Courtesy < 0.55`, and 15s cooldown (`opp+0xF48`). |
+| `sub_821CF5A8` | `REX_HOOK_RAW` | Replaces retail's backwards `+5%` dirty-air speed cheat with subtle aero tight (`<= 1.8%` quadratic wake penalty, disabled on SuperSpeedways `TrackType == 1` and whenever `!IsGreenFlag(base)`). |
+| `sub_82338B18` | `REX_HOOK_RAW` | Scales AI aerodynamic wake vector (`veh+17544..17552`) by player draft strength (`sub_821B0B00(draft_mgr, 3)`, clamped `[0.5, 2.0]`) via `GuestFloatGuard` during green-flag racing. |
+
+---
+
+## 6. Phase 3 Implementation (`ai_controls` — Smooth Controls, Caution/Pit Awareness & Spin Recovery)
+
+Retail steering (`sub_821D2F00`) and the steering slew filter (`sub_82332F28`) are intentionally left untouched so micro-corrections never induce wobble or spins.
+
+| Hook | Type | Improvement Summary |
+| :--- | :--- | :--- |
+| `sub_821DC0E8` | `REX_HOOK_RAW` | Eliminates simultaneous throttle+brake drag in `mode == 3` (`max_t = max(0, 1 - brake * 4)` when `brake > 0.05`). |
+| `sub_821D3790` | `REX_HOOK_RAW` | **Phase 3D:** Read-only forward hazard spacing in pit-exit (`mode == 8`: `opp_spd < self_spd - 6.0 || opp_spd < 12.0`) and active yellow caution (`mode in 12..14 && rules+0xF0 in 1..4`: stopped/crawling obstacles only `opp_spd < 12.0 && fwd < 16.0`), never during rolling starts (`7`) or by calling `sub_821CFDF0`. **Phase 3B:** Smooths overspeed (`0..2.5 m/s`) and `ai+0x80` soft-cap (`0..3.0 m/s`) cliffs using retail `sub_823393F0` cruise / `sub_823393C0` coast while preserving retail TC/ABS. |
+| `sub_821D4D10` | `REX_HOOK_RAW` | Fixes `>100 m` caution catch-up pack split during active yellow caution (`rules+0xF0 in 1..4`, pace car excluded via `self_car+0x16B8 == 0`, read-only `25 m` clearance scan, capped at `min(pace_spd * 1.35, ai+0x84)`). |
+| `sub_821D27E8` | `REX_HOOK_RAW` | Self-contained per-car spin detection under active yellow caution (`mode in 12..14`, `rules+0xF0 in 1..4`, pace car excluded; never mutates shared global `rules+0xF0`). |
+| `sub_821DBDB8` | `REX_HOOK_RAW` | Holds brakes (`throttle = 0, brake = 1`) during spin rejoin when fast oncoming traffic (`>= 18 m/s`, `ttc < 2.2s`, `perp < 6.5 m`) approaches. |
+
+### Read-Only Caution Diagnostic Hooks (2 Hooks)
+| Hook | Type | Purpose |
+| :--- | :--- | :--- |
+| `sub_82298660` | `REX_HOOK_RAW` | Rate-limited (`<= 64`) `[AI] FlagState: prev={} -> next={} trigger_car={}` logger. |
+| `sub_822901B8` | `REX_HOOK_RAW` | Rate-limited (`<= 32`) `[AI] CautionDetect: car_id={} reason={} mode={} speed={:.2f} flag={}` logger on non-zero return from `sub_8229DE20` (`lr == 0x8229DF38`). |
+
+### Diagnostics Counters (`LogAiStats` — 25 Counters)
+- **Phase 1:** `outside_lane_fixed`, `outside_pass_brake_fixed`, `draft_fastest_line_fixed`, `scanner_runs`, `waypoints_extended`, `hazards_fixed`, `hazards_cleared_past`, `blind_merges_prevented`
+- **Phase 2:** `groove_blends`, `draft_partners`, `draft_runs`, `battles`, `bump_and_runs`, `intimidations_yielded`, `deadzone_passes`, `dab08_wp_fixed`, `aero_tight`, `slipstream_synced`, `clutch_moves`
+- **Phase 3:** `brake_drag_fixed`, `throttle_cliffs_smoothed`, `caution_catchups_fixed`, `caution_pit_avoids`, `caution_spins_detected`, `unsafe_rejoins_held`
+
+---
+
+## 7. Remaining Roadmap (Phase 4)
+
 - **Phase 4 — Anti-Rubber-Banding, Fair Physics & Launcher Integration:** `SpeedComp` off/mild/stock modes (`sub_82238C00`, `sub_8223B508`), fair AI physics/tire wear (`sub_82359F40`, `sub_82362220`, `sub_823666F8`, `sub_8221BBD0`), Launcher AI tab & presets.

@@ -177,6 +177,8 @@ inline std::atomic<bool> g_force_wheel_mode{false};
 inline std::atomic<i32> g_ai_preset{static_cast<i32>(AiPreset::kEnhanced)};
 inline std::atomic<i32> g_ai_rubber_banding{static_cast<i32>(AiRubberBandingMode::kOff)};
 inline std::atomic<bool> g_ai_bugfixes{true};
+inline std::atomic<bool> g_ai_racecraft{true};
+inline std::atomic<bool> g_ai_controls{true};
 
 // Profile name & custom avatar accessors (thread-safe; avoids changing internal save folder).
 void SetProfileName(std::string name);
@@ -295,6 +297,10 @@ class N09Settings : public rex::SettingOwner {
               "AI rubber-banding mode (off, mild, stock)");
   REX_SETTING(bool, ai_bugfixes, true,
               "Enable Phase 1 retail AI bug fixes and 43-car threat scanning");
+  REX_SETTING(bool, ai_racecraft, true,
+              "Enable Phase 2 retail AI racecraft expansion (groove blender, drafting, dormant OP_* states)");
+  REX_SETTING(bool, ai_controls, true,
+              "Enable Phase 3 retail AI controls, caution/pit awareness, and spin recovery");
 
   void BindAtomics(std::vector<rex::ScopeGuard>& guards) {
     guards.push_back(native_crt_math.Bind([](const bool& v) {
@@ -419,6 +425,12 @@ class N09Settings : public rex::SettingOwner {
     }));
     guards.push_back(ai_bugfixes.Bind([](const bool& v) {
       g_ai_bugfixes.store(v, std::memory_order_relaxed);
+    }));
+    guards.push_back(ai_racecraft.Bind([](const bool& v) {
+      g_ai_racecraft.store(v, std::memory_order_relaxed);
+    }));
+    guards.push_back(ai_controls.Bind([](const bool& v) {
+      g_ai_controls.store(v, std::memory_order_relaxed);
     }));
   }
 };
