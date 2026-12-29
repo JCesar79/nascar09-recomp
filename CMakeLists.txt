@@ -41,6 +41,7 @@ if (WIN32)
     src/gpu/native/n09_native_module.cpp
     src/gpu/native/n09_pm4_processor.cpp
     src/gpu/native/n09_d3d12_driver.cpp
+    src/gpu/native/n09_shader_translator.cpp
     src/resources/nascar09.rc
   )
 else ()
@@ -80,6 +81,21 @@ if (WIN32)
     "$<$<CONFIG:RelWithDebInfo>:${_N09_SDK_ROOT}/lib/SDL3rd.lib>"
     "$<$<NOT:$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>>:${_N09_SDK_ROOT}/lib/SDL3.lib>"
   )
+endif ()
+
+# Standalone Phase 2A Xenos shader translator offline verifier (DXC SM 6.0 + FXC SM 5.1)
+if (WIN32)
+  add_executable(n09_shader_verify
+    tools/n09_shader_verify.cpp
+    src/gpu/native/n09_shader_translator.cpp
+  )
+  target_include_directories(n09_shader_verify PRIVATE
+    src
+    "${_N09_SDK_ROOT}/include"
+  )
+  target_compile_definitions(n09_shader_verify PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+  target_compile_options(n09_shader_verify PRIVATE -O2)
+  target_link_libraries(n09_shader_verify PRIVATE d3dcompiler)
 endif ()
 
 if (WIN32)
