@@ -36,7 +36,13 @@ add_library(nascar09_common OBJECT ${NASCAR09_HOST_SOURCES})
 rexglue_setup_host_library(nascar09_common)
 
 if (WIN32)
-  add_executable(nascar09 WIN32 src/main.cpp src/resources/nascar09.rc)
+  add_executable(nascar09 WIN32
+    src/main.cpp
+    src/gpu/native/n09_native_module.cpp
+    src/gpu/native/n09_pm4_processor.cpp
+    src/gpu/native/n09_d3d12_driver.cpp
+    src/resources/nascar09.rc
+  )
 else ()
   add_executable(nascar09 src/main.cpp)
 endif ()
@@ -78,7 +84,7 @@ endif ()
 
 if (WIN32)
   target_compile_definitions(nascar09_common PRIVATE _CRT_SECURE_NO_WARNINGS)
-  target_link_libraries(nascar09 PRIVATE Synchronization windowscodecs ole32 dxgi d3d12)
+  target_link_libraries(nascar09 PRIVATE Synchronization windowscodecs ole32 dxgi d3d12 d3dcompiler)
   target_link_options(nascar09 PRIVATE -Wl,/MAP)
 endif ()
 

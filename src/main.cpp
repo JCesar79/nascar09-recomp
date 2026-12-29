@@ -12,6 +12,7 @@
 #include <rex/settings_registry.h>
 
 #include "generated/default/nascar09_init.h"
+#include "gpu/native/n09_native_module.h"
 #include "gpu/nvapi_profile.h"
 #include "gpu/shader_precompile.h"
 #include "n09_settings.h"
@@ -49,6 +50,11 @@ class Nascar09App : public rex::app::TitleApp {
   }
 
  protected:
+  void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
+    TitleApp::OnRegisterModules(modules);
+    modules.push_back(n09::GetN09NativeGraphicsModule());
+  }
+
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     auto res = TitleApp::OnConfigure(settings);
     if (!res) return res;
@@ -94,7 +100,15 @@ class Nascar09App : public rex::app::TitleApp {
     n09::SetQuitCallback([this]() { this->RequestShutdown(); });
     REXLOG_INFO("[N09] NVAPI DRS profile: {} (rc={})", nvapi_drs_result_.detail,
                 nvapi_drs_result_.nvapi_status);
-    n09::PrepareShaderPrecompileCache(title);
+    std::string active_driver;
+    if (auto drv = REX_SETTINGS().Find("gpu.driver"); drv && *drv) {
+      active_driver = (*drv)->GetText();
+    }
+    if (active_driver == "n09_d3d12") {
+      REXLOG_INFO("[N09] Native D3D12 driver active — skipping Xenos shader precompile cache");
+    } else {
+      n09::PrepareShaderPrecompileCache(title);
+    }
 
     if (n09::g_aspect_ratio_auto.load(std::memory_order_relaxed)) {
       f32 resolved = 0.0f;
