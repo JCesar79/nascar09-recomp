@@ -1,8 +1,6 @@
 ---
 activation: glob
-globs:
-  - "src/launcher/**"
-  - "src/resources/**"
+globs: "src/launcher/**, src/resources/**"
 ---
 # Launcher UI & Config Guidelines
 

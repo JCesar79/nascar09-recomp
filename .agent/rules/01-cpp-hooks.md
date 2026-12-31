@@ -1,8 +1,6 @@
 ---
 activation: glob
-globs:
-  - "src/**/*.cpp"
-  - "src/**/*.h"
+globs: "src/**/*.cpp, src/**/*.h"
 ---
 # C++ & Recompiled Hook Guidelines
 

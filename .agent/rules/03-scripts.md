@@ -1,7 +1,6 @@
 ---
 activation: glob
-globs:
-  - "scripts/**"
+globs: "scripts/**"
 ---
 # Automation Scripts Guidelines (PowerShell & Python)
 
