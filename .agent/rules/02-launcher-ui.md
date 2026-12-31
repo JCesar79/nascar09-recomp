@@ -1,5 +1,6 @@
 ---
-activation: glob
+trigger: glob
+description: "Launcher UI, theme, and config sync guidelines."
 globs: "src/launcher/**, src/resources/**"
 ---
 # Launcher UI & Config Guidelines

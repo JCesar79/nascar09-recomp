@@ -1,5 +1,6 @@
 ---
-activation: glob
+trigger: glob
+description: "C++ and PPC hook guidelines for nascar09-recomp."
 globs: "src/**/*.cpp, src/**/*.h"
 ---
 # C++ & Recompiled Hook Guidelines

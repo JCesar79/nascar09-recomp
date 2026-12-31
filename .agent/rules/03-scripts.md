@@ -1,5 +1,6 @@
 ---
-activation: glob
+trigger: glob
+description: "PowerShell and Python automation script rules."
 globs: "scripts/**"
 ---
 # Automation Scripts Guidelines (PowerShell & Python)

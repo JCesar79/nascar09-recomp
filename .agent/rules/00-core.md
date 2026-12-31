@@ -1,5 +1,6 @@
 ---
-activation: always_on
+trigger: always_on
+description: "Core context-economy guards, subsystem doc map, and log limits for nascar09-recomp."
 ---
 # Project Rules: nascar09-recomp
 
