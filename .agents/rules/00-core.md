@@ -29,6 +29,7 @@ description: "Core context-economy guards, subsystem doc map, and log limits for
 - General Hooks (`src/nascar09_hooks.cpp`): `docs/hook-registry.md`
 - Release & Packaging: `docs/release-packaging.md`
 - Build & SDK: `CMakePresets.json`, `scripts/env.ps1`, `scripts/build_patched_sdk.ps1`
+- XD3D / ReXGlue v0.17 migration & recompiled code search: `docs/xd3d-shim-map.md`, `scripts/gen_index.py` (see `04-generated-and-xd3d.md`)
 
 ## 3. Terminal & Log Limits
 - When running builds (CMake/Ninja/MSBuild), NEVER dump full verbose logs into context. Filter or truncate output to the first 30 lines of errors/warnings.
